@@ -76,7 +76,7 @@ insert into ter_rates (category, income_lower, income_upper, rate_bps, effective
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 157000001, 206000000, 2700, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 206000001, 337000000, 2800, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 337000001, 454000000, 2900, '2024-01-01');
-insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 45400001, 550000000, 3000, '2024-01-01');
+insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 454000001, 550000000, 3000, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 550000001, 695000000, 3100, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 695000001, 910000000, 3200, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('A', 910000001, 1400000000, 3300, '2024-01-01');
@@ -115,7 +115,7 @@ insert into ter_rates (category, income_lower, income_upper, rate_bps, effective
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 77500001, 89000000, 2000, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 89000001, 103000000, 2100, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 103000001, 125000000, 2200, '2024-01-01');
-insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 12500001, 157000000, 2300, '2024-01-01');
+insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 125000001, 157000000, 2300, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 157000001, 206000000, 2400, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 206000001, 337000000, 2500, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('B', 337000001, 454000000, 2600, '2024-01-01');
@@ -164,13 +164,14 @@ insert into ter_rates (category, income_lower, income_upper, rate_bps, effective
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 211500001, 251500000, 2600, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 251500001, 311500000, 2700, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 311500001, 482000000, 2800, '2024-01-01');
-insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 48200001, 604000000, 2900, '2024-01-01');
+insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 482000001, 604000000, 2900, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 604000001, 707000000, 3000, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 707000001, 869000000, 3100, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 869000001, 1110000000, 3200, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 1110000001, 1637000000, 3300, '2024-01-01');
 insert into ter_rates (category, income_lower, income_upper, rate_bps, effective_from) values ('C', 1637000001, NULL, 3400, '2024-01-01');
 
--- 7. Minimum Wages (UMR)
+-- 7. Minimum Wages (UMR / UMP)
 insert into minimum_wages (region, amount, effective_from) values ('DKI Jakarta', 5067381, '2024-01-01');
 insert into minimum_wages (region, amount, effective_from) values ('DKI Jakarta', 5729876, '2026-01-01');
+insert into minimum_wages (region, amount, effective_from) values ('Sumatera Selatan', 3942963, '2026-01-01');
