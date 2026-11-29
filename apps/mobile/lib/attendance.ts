@@ -67,9 +67,15 @@ export async function uploadSelfie(
 export async function getMyEmployee(): Promise<
   Pick<Database["public"]["Tables"]["employees"]["Row"], "id" | "company_id" | "full_name"> | null
 > {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return null;
+
   const { data } = await supabase
     .from("employees")
     .select("id, company_id, full_name")
+    .eq("user_id", user.id)
     .limit(1)
     .maybeSingle();
   return data ?? null;

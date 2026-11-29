@@ -75,12 +75,14 @@ function StatusChip({ status }: { status: string }) {
 }
 
 function RunStatusChip({ status }: { status: string }) {
-  const isPaid = status === "paid" || status === "completed";
+  const isPaid = status === "paid";
+  const isCompleted = status === "completed";
+  const bg = isPaid ? "#DCFCE7" : isCompleted ? "#E0F2FE" : "#FEF3C7";
+  const fg = isPaid ? "#166534" : isCompleted ? "#075985" : "#92400E";
+  const label = isPaid ? "Lunas" : isCompleted ? "Siap Ditransfer" : "Menunggu";
   return (
-    <View style={[styles.chip, { backgroundColor: isPaid ? "#DCFCE7" : "#FEF3C7" }]}>
-      <Text style={[styles.chipText, { color: isPaid ? "#166534" : "#92400E" }]}>
-        {isPaid ? "Lunas" : "Menunggu"}
-      </Text>
+    <View style={[styles.chip, { backgroundColor: bg }]}>
+      <Text style={[styles.chipText, { color: fg }]}>{label}</Text>
     </View>
   );
 }
