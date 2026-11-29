@@ -39,6 +39,7 @@ export interface Pph21Output {
   /** Total of non-taxable earning lines — reported, never folded into gross. */
   nonTaxableEarnings: number;
   result: StatutoryLine["result"];
+  proration?: StatutoryLine["proration"];
 }
 
 const inputSchema = z.object({
@@ -50,15 +51,41 @@ const inputSchema = z.object({
 export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, Pph21Output>({
   name: "compute_pph21_for_employee",
   description:
-    "Compute one monthly-paid employee's statutory monthly payroll breakdown (gross, BPJS, PPh 21 TER, net) for a period. Read-only; halts on any missing input instead of estimating.",
+    "Compute one monthly-paid employee's statutory monthly payroll breakdown (gross, BPJS, PPh 21 TER, net) for a Jan–Nov period. Read-only; halts on December or any missing/unmodeled input instead of estimating.",
   requiresApproval: false,
   input: inputSchema,
   async run(input, ctx) {
+    if (input.month === 12) {
+      return {
+        halt: [
+          {
+            code: "december_reconciliation_not_supported",
+            message:
+              "December requires annual progressive PPh 21 reconciliation (UU HPP Article 17), which is not yet supported by v0 agent tools.",
+            needs: "December reconciliation tool (ROADMAP LATER)",
+          },
+        ],
+      };
+    }
+
     const start = periodStart(input.year, input.month);
     const end = periodEnd(input.year, input.month);
 
-    const { empRes, compRes, taxRes, settingsRes, bpjsRes, terRes, otRes, earnTypesRes, earnRes, earnGroupRes } =
-      await loadStatutoryInputs(ctx, { start, end }, input.employeeId);
+    const {
+      empRes,
+      compRes,
+      taxRes,
+      settingsRes,
+      bpjsRes,
+      terRes,
+      otRes,
+      earnTypesRes,
+      earnRes,
+      earnGroupRes,
+      claimsRes,
+      loansRes,
+      manualDeductRes,
+    } = await loadStatutoryInputs(ctx, { start, end }, input.employeeId);
 
     const employee = empRes.data;
     if (!employee) {
@@ -102,6 +129,9 @@ export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, P
       manualEarnings: earnRes.data ?? [],
       hasGroupAssignment: Boolean(earnGroupRes.data?.group_id),
       hasApprovedOvertime: (otRes.data ?? []).length > 0,
+      hasApprovedClaims: (claimsRes.data ?? []).length > 0,
+      hasScheduledLoans: (loansRes.data ?? []).length > 0,
+      hasManualDeductions: (manualDeductRes.data ?? []).length > 0,
       config: buildPayrollConfig(bpjsRows, terRows),
       periodStart: start,
       periodEnd: end,
@@ -119,6 +149,7 @@ export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, P
         earnings: line.earnings,
         nonTaxableEarnings: line.nonTaxableEarnings,
         result: line.result,
+        ...(line.proration ? { proration: line.proration } : {}),
       },
     };
   },

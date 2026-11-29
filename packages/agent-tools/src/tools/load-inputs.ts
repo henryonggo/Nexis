@@ -61,6 +61,9 @@ export interface RosterInputs {
   earnTypesRes: LoadResult<EarningTypeRow[]>;
   earnRes: LoadResult<(ManualEarningRow & { employee_id: string })[]>;
   earnGroupRes: LoadResult<{ employee_id: string; group_id: string }[]>;
+  claimsRes: LoadResult<{ employee_id: string }[]>;
+  loansRes: LoadResult<{ employee_id: string }[]>;
+  manualDeductRes: LoadResult<{ employee_id: string }[]>;
 }
 
 export interface EmployeeInputs {
@@ -74,6 +77,9 @@ export interface EmployeeInputs {
   earnTypesRes: LoadResult<EarningTypeRow[]>;
   earnRes: LoadResult<ManualEarningRow[]>;
   earnGroupRes: LoadResult<{ group_id: string } | null>;
+  claimsRes: LoadResult<{ id: string }[]>;
+  loansRes: LoadResult<{ id: string }[]>;
+  manualDeductRes: LoadResult<{ id: string }[]>;
 }
 
 function assertNoLoadErrors(
@@ -98,6 +104,8 @@ export async function loadStatutoryInputs(
   period: { start: string; end: string },
   employeeId?: string,
 ): Promise<RosterInputs | EmployeeInputs> {
+  const [periodYear, periodMonth] = period.start.split("-").map(Number) as [number, number];
+
   if (employeeId !== undefined) {
     const [
       empRes,
@@ -110,6 +118,9 @@ export async function loadStatutoryInputs(
       earnTypesRes,
       earnRes,
       earnGroupRes,
+      claimsRes,
+      loansRes,
+      manualDeductRes,
     ] = await Promise.all([
       ctx.supabase
         .from("employees")
@@ -120,7 +131,7 @@ export async function loadStatutoryInputs(
       ctx.supabase
         .from("compensation")
         .select(
-          "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days",
+          "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days, currency, pph21_enrolled",
         )
         .eq("company_id", ctx.companyId)
         .eq("employee_id", employeeId),
@@ -163,6 +174,31 @@ export async function loadStatutoryInputs(
         .eq("company_id", ctx.companyId)
         .eq("employee_id", employeeId)
         .maybeSingle(),
+      ctx.supabase
+        .from("reimbursement_claims")
+        .select("id")
+        .eq("company_id", ctx.companyId)
+        .eq("employee_id", employeeId)
+        .eq("status", "approved")
+        .is("payroll_run_id", null)
+        .limit(1),
+      ctx.supabase
+        .from("loan_installments")
+        .select("id")
+        .eq("company_id", ctx.companyId)
+        .eq("employee_id", employeeId)
+        .eq("status", "scheduled")
+        .eq("due_year", periodYear)
+        .eq("due_month", periodMonth)
+        .limit(1),
+      ctx.supabase
+        .from("employee_manual_deduction")
+        .select("id")
+        .eq("company_id", ctx.companyId)
+        .eq("employee_id", employeeId)
+        .gte("date", period.start)
+        .lte("date", period.end)
+        .limit(1),
     ]);
 
     assertNoLoadErrors([
@@ -176,6 +212,9 @@ export async function loadStatutoryInputs(
       ["custom_earning_types", earnTypesRes],
       ["employee_earning", earnRes],
       ["employee_earning_group", earnGroupRes],
+      ["reimbursement_claims", claimsRes],
+      ["loan_installments", loansRes],
+      ["employee_manual_deduction", manualDeductRes],
     ]);
 
     return {
@@ -189,6 +228,9 @@ export async function loadStatutoryInputs(
       earnTypesRes,
       earnRes,
       earnGroupRes,
+      claimsRes,
+      loansRes,
+      manualDeductRes,
     };
   }
 
@@ -203,6 +245,9 @@ export async function loadStatutoryInputs(
     earnTypesRes,
     earnRes,
     earnGroupRes,
+    claimsRes,
+    loansRes,
+    manualDeductRes,
   ] = await Promise.all([
     ctx.supabase
       .from("employees")
@@ -213,7 +258,7 @@ export async function loadStatutoryInputs(
     ctx.supabase
       .from("compensation")
       .select(
-        "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days",
+        "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days, currency, pph21_enrolled",
       )
       .eq("company_id", ctx.companyId),
     ctx.supabase
@@ -248,6 +293,25 @@ export async function loadStatutoryInputs(
       .from("employee_earning_group")
       .select("employee_id, group_id")
       .eq("company_id", ctx.companyId),
+    ctx.supabase
+      .from("reimbursement_claims")
+      .select("employee_id")
+      .eq("company_id", ctx.companyId)
+      .eq("status", "approved")
+      .is("payroll_run_id", null),
+    ctx.supabase
+      .from("loan_installments")
+      .select("employee_id")
+      .eq("company_id", ctx.companyId)
+      .eq("status", "scheduled")
+      .eq("due_year", periodYear)
+      .eq("due_month", periodMonth),
+    ctx.supabase
+      .from("employee_manual_deduction")
+      .select("employee_id")
+      .eq("company_id", ctx.companyId)
+      .gte("date", period.start)
+      .lte("date", period.end),
   ]);
 
   assertNoLoadErrors([
@@ -261,6 +325,9 @@ export async function loadStatutoryInputs(
     ["custom_earning_types", earnTypesRes],
     ["employee_earning", earnRes],
     ["employee_earning_group", earnGroupRes],
+    ["reimbursement_claims", claimsRes],
+    ["loan_installments", loansRes],
+    ["employee_manual_deduction", manualDeductRes],
   ]);
 
   return {
@@ -274,5 +341,8 @@ export async function loadStatutoryInputs(
     earnTypesRes,
     earnRes,
     earnGroupRes,
+    claimsRes,
+    loansRes,
+    manualDeductRes,
   };
 }

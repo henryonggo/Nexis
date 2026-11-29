@@ -9,6 +9,9 @@
 
 export {
   runPayrollCycle,
+  formatProposalSummary,
+  SYSTEM_PROMPT,
+  type CycleEffort,
   type CycleOptions,
   type ModelClient,
   type ModelContentBlock,

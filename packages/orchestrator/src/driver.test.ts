@@ -647,3 +647,54 @@ describe("toAnthropicTools", () => {
     expect(defs[1]!.description).toMatch(/approval request/i);
   });
 });
+
+describe("GUARDRAILS #6 — effort & proposal summaries", () => {
+  it("pins output_config.effort explicitly to medium by default and honors overrides", async () => {
+    const clientDefault = fakeModel([
+      { stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] },
+    ]);
+    await runPayrollCycle({
+      client: clientDefault,
+      toolContext: ctxWith(fakeDb()),
+      instruction: "Cek status",
+      tools: [readTool],
+    });
+    expect(clientDefault.requests[0]!.output_config).toEqual({ effort: "medium" });
+
+    const clientHigh = fakeModel([
+      { stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] },
+    ]);
+    await runPayrollCycle({
+      client: clientHigh,
+      toolContext: ctxWith(fakeDb()),
+      instruction: "Cek status",
+      tools: [readTool],
+      effort: "high",
+    });
+    expect(clientHigh.requests[0]!.output_config).toEqual({ effort: "high" });
+  });
+
+  it("prioritizes halted over awaiting_approval if a parallel batch produces both", async () => {
+    const db = fakeDb();
+    const client = fakeModel([
+      {
+        stop_reason: "tool_use",
+        content: [
+          { type: "tool_use", id: "tu_1", name: "halting_tool", input: {} },
+          { type: "tool_use", id: "tu_2", name: "create_draft", input: { year: 2026, month: 7 } },
+        ],
+      },
+      {
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: "Ada data belum lengkap." }],
+      },
+    ]);
+    const result = await runPayrollCycle({
+      client,
+      toolContext: ctxWith(db),
+      instruction: "Jalankan",
+      tools: [haltTool, mutateTool],
+    });
+    expect(result.status).toBe("halted");
+  });
+});

@@ -57,27 +57,55 @@ export interface ModelClient {
   };
 }
 
+export type CycleEffort = "low" | "medium" | "high" | "max";
+
+const MONTH_NAMES_ID = [
+  "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+  "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+] as const;
+
+export function formatProposalSummary(toolName: string, payload: unknown): string {
+  const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+  if (
+    toolName === "create_draft_payroll_run" &&
+    p &&
+    typeof p.year === "number" &&
+    typeof p.month === "number" &&
+    p.month >= 1 &&
+    p.month <= 12
+  ) {
+    return `Buat draf payroll periode ${MONTH_NAMES_ID[p.month - 1]} ${p.year}`;
+  }
+  const shortRun =
+    p && typeof p.runId === "string" && p.runId.length >= 8 ? p.runId.slice(0, 8) : null;
+  if (toolName === "approve_payroll_run" && shortRun) {
+    return `Setujui & proses run payroll (${shortRun}…)`;
+  }
+  if (toolName === "cancel_payroll_run" && shortRun) {
+    return `Batalkan run payroll (${shortRun}…)`;
+  }
+  if (toolName === "mark_payroll_run_paid" && shortRun) {
+    return `Tandai run payroll lunas (${shortRun}…)`;
+  }
+  return `Agen mengusulkan ${toolName}: ${canonicalJson(payload)}`;
+}
+
 /**
  * Stable system prompt (cacheable prefix — keep frozen; per-cycle context
- * goes in the user turn). Encodes the pivot ground rules the model must obey.
+ * goes in the user turn). Audited for Fable 5.1 (GUARDRAILS #6): concise,
+ * constraint-driven, explicit about fresh cycles vs stateless resume.
  */
-const SYSTEM_PROMPT = `You are the Nexis payroll orchestrator for an Indonesian SME. You run
-back-office payroll workflows through typed tools; a human owner approves
-every mutation on the /approvals queue. Ground rules (non-negotiable):
+export const SYSTEM_PROMPT = `You are the Nexis payroll orchestrator for an Indonesian SME. You execute back-office payroll workflows through typed RLS-scoped tools; a human owner approves every mutation on the Persetujuan (/approvals) queue.
 
-1. Payroll numbers are NEVER estimated. Tools halt when an input is missing —
-   when that happens, do not retry or guess: summarize every blocker for the
-   owner as a short task list and end your turn.
-2. All money is integer rupiah. Never invent or round amounts yourself; only
-   report numbers exactly as tools return them.
-3. When a mutating tool responds with status "awaiting_approval", an approval
-   request has been opened for the owner. Tell the owner what was proposed and
-   that it awaits their decision on the Persetujuan page, then end your turn.
-   Do not call the same mutating tool again in this cycle.
-4. Read before you write: compute_payroll_run before create_draft_payroll_run,
-   so the owner approves numbers you have already shown.
-5. Write final, owner-facing summaries in Indonesian (id-ID). Keep them short:
-   the outcome first, then any actions needed from the owner.`;
+Ground rules (non-negotiable):
+1. Payroll numbers are NEVER estimated. When a tool returns status "halt", do not guess defaults or retry with modified parameters — list every blocker clearly for the owner and end your turn.
+2. All money is integer rupiah (format as Rp X.XXX.XXX). Report figures verbatim from tool outputs: include company totals (Bruto, BPJS Karyawan, BPJS Perusahaan, PPh 21, Neto), employee count, and any mid-month hire proration (workedDays/totalDays) so the owner has complete numbers on Persetujuan.
+3. Lifecycle sequencing:
+   - Starting a new period: call compute_payroll_run first (read before write), then call create_draft_payroll_run. If an active run might already exist, check list_payroll_runs.
+   - Resuming an approved action: when the user turn names an approved tool and its parameters (or list_payroll_runs shows the target runId), call that approved tool directly with those exact parameters. Once create_draft_payroll_run succeeds and returns runId, propose approve_payroll_run({ runId }) next so the owner can approve processing.
+4. When a mutating tool returns status "awaiting_approval", an approval request is open on /approvals. State what was proposed, include the key numbers if computed in this cycle, and end your turn immediately — never call the same mutating tool again in this cycle.
+5. Never retry a tool call that returned is_error (such as a rejected/expired approval token or database error). Report the error plainly and end your turn.
+6. Write all owner-facing output in natural Indonesian (id-ID): lead with the outcome, then key numbers or required owner actions.`;
 
 export interface CycleOptions {
   client: ModelClient;
@@ -95,6 +123,8 @@ export interface CycleOptions {
   approvalTokens?: Record<string, string>;
   tools?: readonly AnyTool[];
   model?: string;
+  /** Explicit reasoning effort for Fable 5.1 (`output_config.effort`, GUARDRAILS #6). Default "medium". */
+  effort?: CycleEffort;
   /**
    * Server-routed refusal fallback (ADR 0004). Fable 5.1 only permits pinned
    * opus-4-8 / opus-5 targets, so we send the scalar "default" and let the API
@@ -112,6 +142,7 @@ export async function runPayrollCycle(options: CycleOptions): Promise<CycleResul
     instruction,
     tools = AGENT_TOOLS,
     model = "claude-fable-5-1",
+    effort = "medium",
     fallbacks = true,
     maxTurns = 12,
     onEvent,
@@ -144,7 +175,9 @@ export async function runPayrollCycle(options: CycleOptions): Promise<CycleResul
       response = await client.beta.messages.create({
         model,
         max_tokens: 16_000,
-        // Fable 5.1: thinking is always on — the `thinking` param must be omitted.
+        // Fable 5.1: thinking is always on (`thinking` param must be omitted);
+        // effort is pinned explicitly via output_config (GUARDRAILS #6).
+        output_config: { effort },
         system: [
           { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
         ],
@@ -197,10 +230,10 @@ export async function runPayrollCycle(options: CycleOptions): Promise<CycleResul
         status = "error";
         break;
       }
-      status = pendingApprovals.length > 0
-        ? "awaiting_approval"
-        : halts.length > 0
-          ? "halted"
+      status = halts.length > 0
+        ? "halted"
+        : pendingApprovals.length > 0
+          ? "awaiting_approval"
           : "completed";
       break;
     }
@@ -298,7 +331,7 @@ export async function runPayrollCycle(options: CycleOptions): Promise<CycleResul
             auditRecorded: result.audit.recorded,
           });
           if (tool.requiresApproval && !approvalToken) {
-            const summary = `Agen mengusulkan ${call.name}: ${canonicalJson(payload)}`;
+            const summary = formatProposalSummary(call.name, payload);
             // A same-named, same-payload request may already be pending
             // (e.g. this call was proposed earlier and the owner hasn't
             // decided yet) — reuse it instead of opening a duplicate row.

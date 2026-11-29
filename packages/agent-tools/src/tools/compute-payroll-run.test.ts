@@ -189,4 +189,34 @@ describe("compute_payroll_run", () => {
     // Siti's clean line must NOT leak out as a partial answer.
     expect("data" in result).toBe(false);
   });
+
+  it("halts on December runs (annual progressive reconciliation not yet exposed as an agent tool)", async () => {
+    const result = await executeTool(computePayrollRun, { year: 2026, month: 12 }, makeCtx(completedTables()));
+    expect(result.status).toBe("halt");
+    if (result.status !== "halt") return;
+    expect(result.reasons.map((r) => r.code)).toEqual(["december_reconciliation_not_supported"]);
+  });
+
+  it("halts rather than miscomputing when foreign currency, claims, loans, or manual deductions exist", async () => {
+    const tables = completedTables() as Record<string, Record<string, unknown>[]>;
+    tables.compensation![0]!.currency = "USD";
+    tables.reimbursement_claims = [
+      { id: "c-1", company_id: COMPANY_ID, employee_id: EMP_SITI, status: "approved", payroll_run_id: null },
+    ];
+    tables.loan_installments = [
+      { id: "l-1", company_id: COMPANY_ID, employee_id: EMP_SITI, status: "scheduled", due_year: 2026, due_month: 7 },
+    ];
+    tables.employee_manual_deduction = [
+      { id: "d-1", company_id: COMPANY_ID, employee_id: EMP_BUDI, date: "2026-07-10", amount: 100_000 },
+    ];
+
+    const result = await executeTool(computePayrollRun, PERIOD, makeCtx(tables as ReturnType<typeof baseTables>));
+    expect(result.status).toBe("halt");
+    if (result.status !== "halt") return;
+    const codes = result.reasons.map((r) => r.code);
+    expect(codes).toContain("unsupported_currency");
+    expect(codes).toContain("reimbursement_claims_not_supported");
+    expect(codes).toContain("loan_installments_not_supported");
+    expect(codes).toContain("manual_deductions_not_supported");
+  });
 });

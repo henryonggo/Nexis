@@ -48,6 +48,8 @@ export interface CompRow {
   effective_from: string;
   /** Per-employee weekly schedule override (ISO weekdays); falls back to the company default. */
   work_days?: number[] | null;
+  currency?: string | null;
+  pph21_enrolled?: boolean | null;
 }
 
 export interface TaxRow {
@@ -129,6 +131,9 @@ export interface StatutoryInput {
   manualEarnings: ManualEarningRow[];
   hasGroupAssignment: boolean;
   hasApprovedOvertime: boolean;
+  hasApprovedClaims?: boolean;
+  hasScheduledLoans?: boolean;
+  hasManualDeductions?: boolean;
   config: PayrollConfig;
   /** YYYY-MM-DD start of the run period. */
   periodStart: string;
@@ -163,44 +168,59 @@ export function computeEmployeeStatutory(input: StatutoryInput): StatutoryOutcom
       message: `${employee.full_name} has no compensation row in force on ${input.periodEnd}.`,
       needs: "compensation row (base_salary, pay_frequency) effective on/before the period end",
     });
-  } else if (comp.pay_frequency !== "monthly") {
-    halts.push({
-      code: "unsupported_pay_frequency",
-      message: `${employee.full_name} is paid "${comp.pay_frequency}"; v0 computes monthly-paid employees only (daily/mixed needs attendance-derived earned base).`,
-    });
-  } else if (comp.effective_from > input.periodStart) {
-    // The selected row is not in force for the whole period. This is EITHER a
-    // genuine new hire this period (prorate — deterministic, not an estimate)
-    // OR a mid-month compensation CHANGE / raise (a split-rate month — still
-    // an unmade decision, still halts). The strict trigger distinguishes them:
-    //  1. no OTHER compensation row was in force at the period start (else
-    //     it's a comp change, however brief the overlap), and
-    //  2. join_date, when known, confirms the hire actually falls in this
-    //     period (after the period start) and on/before the comp row starts —
-    //     a join_date that predates the period contradicts "new hire".
-    const hasEarlierComp = input.comps.some((row) => row.effective_from <= input.periodStart);
-    const joinDate = employee.join_date ?? null;
-    const joinDateConfirmsNewHire =
-      !joinDate || (joinDate > input.periodStart && joinDate <= comp.effective_from);
-
-    if (!hasEarlierComp && joinDateConfirmsNewHire) {
-      const hireDate = joinDate ?? comp.effective_from;
-      const [year, month] = input.periodStart.split("-").map(Number) as [number, number];
-      const schedule =
-        comp.work_days && comp.work_days.length > 0
-          ? normalizeWorkDays(comp.work_days)
-          : normalizeWorkDays(input.companyWorkDaysRaw);
-      proration = { ...hireProrationFactor(schedule, hireDate, year, month), hireDate };
-    } else {
+  } else {
+    if (comp.currency && comp.currency !== "IDR") {
       halts.push({
-        code: "mid_period_compensation",
-        message: hasEarlierComp
-          ? `${employee.full_name}'s compensation changed to a row effective ${comp.effective_from}, after the period start ${input.periodStart} — mid-period compensation changes (a split-rate month) are not supported yet.`
-          : `${employee.full_name}'s compensation is effective ${comp.effective_from}, after the period start ${input.periodStart}, but join_date (${joinDate ?? "unset"}) does not confirm a new hire this period — a full month would be estimated.`,
-        needs: hasEarlierComp
-          ? "compensation effective on/before the period start, or split-rate-month support (not built)"
-          : "a join_date after the period start and on/before the compensation's effective_from, confirming a genuine new hire",
+        code: "unsupported_currency",
+        message: `${employee.full_name} has compensation in "${comp.currency}"; v0 computes IDR-denominated compensation only.`,
       });
+    }
+    if (comp.pph21_enrolled === false) {
+      halts.push({
+        code: "pph21_not_enrolled",
+        message: `${employee.full_name} has pph21_enrolled disabled; v0 requires statutory PPh 21 withholding.`,
+      });
+    }
+    if (comp.pay_frequency !== "monthly") {
+      halts.push({
+        code: "unsupported_pay_frequency",
+        message: `${employee.full_name} is paid "${comp.pay_frequency}"; v0 computes monthly-paid employees only (daily/mixed needs attendance-derived earned base).`,
+      });
+    } else if (!Number.isFinite(comp.base_salary) || comp.base_salary <= 0) {
+      halts.push({
+        code: "invalid_compensation",
+        message: `${employee.full_name} has non-positive base_salary (${comp.base_salary}).`,
+        needs: "positive integer rupiah base_salary in compensation",
+      });
+    } else if (comp.effective_from > input.periodStart) {
+      // The selected row is not in force for the whole period. This is EITHER a
+      // genuine new hire this period (prorate — deterministic, not an estimate)
+      // OR a mid-month compensation CHANGE / raise (a split-rate month — still
+      // an unmade decision, still halts).
+      const hasEarlierComp = input.comps.some((row) => row.effective_from <= input.periodStart);
+      const joinDate = employee.join_date ?? null;
+      const joinDateConfirmsNewHire =
+        !joinDate || (joinDate > input.periodStart && joinDate <= comp.effective_from);
+
+      if (!hasEarlierComp && joinDateConfirmsNewHire) {
+        const hireDate = joinDate ?? comp.effective_from;
+        const [year, month] = input.periodStart.split("-").map(Number) as [number, number];
+        const schedule =
+          comp.work_days && comp.work_days.length > 0
+            ? normalizeWorkDays(comp.work_days)
+            : normalizeWorkDays(input.companyWorkDaysRaw);
+        proration = { ...hireProrationFactor(schedule, hireDate, year, month), hireDate };
+      } else {
+        halts.push({
+          code: "mid_period_compensation",
+          message: hasEarlierComp
+            ? `${employee.full_name}'s compensation changed to a row effective ${comp.effective_from}, after the period start ${input.periodStart} — mid-period compensation changes (a split-rate month) are not supported yet.`
+            : `${employee.full_name}'s compensation is effective ${comp.effective_from}, after the period start ${input.periodStart}, but join_date (${joinDate ?? "unset"}) does not confirm a new hire this period — a full month would be estimated.`,
+          needs: hasEarlierComp
+            ? "compensation effective on/before the period start, or split-rate-month support (not built)"
+            : "a join_date after the period start and on/before the compensation's effective_from, confirming a genuine new hire",
+        });
+      }
     }
   }
 
@@ -231,6 +251,27 @@ export function computeEmployeeStatutory(input: StatutoryInput): StatutoryOutcom
     halts.push({
       code: "overtime_not_supported",
       message: `${employee.full_name} has approved overtime in the period; v0 gross excludes overtime, which would understate PPh 21.`,
+    });
+  }
+
+  if (input.hasApprovedClaims) {
+    halts.push({
+      code: "reimbursement_claims_not_supported",
+      message: `${employee.full_name} has approved reimbursement claims pending payout; v0 statutory compute does not include claims yet.`,
+    });
+  }
+
+  if (input.hasScheduledLoans) {
+    halts.push({
+      code: "loan_installments_not_supported",
+      message: `${employee.full_name} has scheduled loan installments due this period; v0 statutory compute does not deduct loans yet.`,
+    });
+  }
+
+  if (input.hasManualDeductions) {
+    halts.push({
+      code: "manual_deductions_not_supported",
+      message: `${employee.full_name} has manual deductions dated in this period; v0 statutory compute does not apply manual deductions yet.`,
     });
   }
 

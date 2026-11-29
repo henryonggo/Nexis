@@ -65,11 +65,37 @@ export async function loadAndComputeRun(
   input: { year: number; month: number },
   ctx: ToolContext,
 ): Promise<{ halt: HaltReason[] } | ComputedRun> {
+    if (input.month === 12) {
+      return {
+        halt: [
+          {
+            code: "december_reconciliation_not_supported",
+            message:
+              "December requires annual progressive PPh 21 reconciliation (UU HPP Article 17), which is not yet supported by v0 agent tools.",
+            needs: "December reconciliation tool (ROADMAP LATER)",
+          },
+        ],
+      };
+    }
+
     const start = periodStart(input.year, input.month);
     const end = periodEnd(input.year, input.month);
 
-    const { empRes, compRes, taxRes, settingsRes, bpjsRes, terRes, otRes, earnTypesRes, earnRes, earnGroupRes } =
-      await loadStatutoryInputs(ctx, { start, end });
+    const {
+      empRes,
+      compRes,
+      taxRes,
+      settingsRes,
+      bpjsRes,
+      terRes,
+      otRes,
+      earnTypesRes,
+      earnRes,
+      earnGroupRes,
+      claimsRes,
+      loansRes,
+      manualDeductRes,
+    } = await loadStatutoryInputs(ctx, { start, end });
 
     const employees = empRes.data ?? [];
     if (employees.length === 0) {
@@ -109,6 +135,11 @@ export async function loadAndComputeRun(
       (taxRes.data ?? []).map((t) => [t.employee_id, t] as const),
     );
     const otEmployees = new Set((otRes.data ?? []).map((o) => o.employee_id));
+    const claimEmployees = new Set((claimsRes.data ?? []).map((c) => c.employee_id));
+    const loanEmployees = new Set((loansRes.data ?? []).map((l) => l.employee_id));
+    const manualDeductEmployees = new Set(
+      (manualDeductRes.data ?? []).map((d) => d.employee_id),
+    );
     const earningTypesById = new Map((earnTypesRes.data ?? []).map((t) => [t.id, t] as const));
     const manualByEmployee = new Map<string, ManualEarningRow[]>();
     for (const row of earnRes.data ?? []) {
@@ -133,6 +164,9 @@ export async function loadAndComputeRun(
         manualEarnings: manualByEmployee.get(emp.id) ?? [],
         hasGroupAssignment: groupAssigned.has(emp.id),
         hasApprovedOvertime: otEmployees.has(emp.id),
+        hasApprovedClaims: claimEmployees.has(emp.id),
+        hasScheduledLoans: loanEmployees.has(emp.id),
+        hasManualDeductions: manualDeductEmployees.has(emp.id),
         config,
         periodStart: start,
         periodEnd: end,
