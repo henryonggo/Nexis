@@ -268,7 +268,7 @@ async function EmployeeDashboard({ companyId }: { companyId: string }) {
             <PayTrendChart
               points={payPoints}
               title={t("employee.payTrend")}
-              averageLabel={t("employee.payAverage")}
+              averageLabel={t("employee.payAverage", { amount: "{amount}" })}
               emptyLabel={t("employee.payTrendEmpty")}
             />
           </div>
@@ -387,7 +387,10 @@ export default async function DashboardPage() {
       : Promise.resolve({ data: null }),
   ]);
 
-  const employeeCount = (statusRows as { id: string }[] | null)?.length ?? 0;
+  const activeEmployees = ((statusRows as { id: string; status: string }[] | null) ?? []).filter(
+    (r) => r.status === "active" || r.status === "probation",
+  );
+  const employeeCount = activeEmployees.length;
 
   // Same gate the payroll agent halts on: salary, tax profile and bank account for
   // every active employee. Admin-only RPC; null for other roles / on error.
@@ -415,7 +418,7 @@ export default async function DashboardPage() {
 
   const plan = planMeta(billing?.plan ?? "free");
   const limit = billing?.free_seat_limit ?? 5;
-  const used = employeeCount ?? 0;
+  const used = billing?.active_seats ?? employeeCount;
   const isFree = plan.id === "free";
   const atLimit = isFree && used >= limit;
 
@@ -535,7 +538,7 @@ export default async function DashboardPage() {
         <PayTrendChart
           points={payrollPoints}
           title={t("cards.payrollTrend")}
-          averageLabel={t("cards.avgCost")}
+          averageLabel={t("cards.avgCost", { amount: "{amount}" })}
           emptyLabel={t("cards.payrollEmpty")}
         />
       )}

@@ -122,7 +122,9 @@ export async function signIn(_prev: ActionState, formData: FormData): Promise<Ac
     return { error: "Email atau kata sandi salah." };
   }
 
-  const redirectTo = (formData.get("redirectTo") as string) || "/dashboard";
+  const rawRedirect = String(formData.get("redirectTo") ?? "").trim();
+  const redirectTo =
+    rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : "/dashboard";
   redirect(redirectTo);
 }
 

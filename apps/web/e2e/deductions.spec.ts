@@ -30,15 +30,15 @@ test.describe("deductions — owner/admin config", () => {
     await expect(page.getByRole("heading", { name: "Potongan gaji" })).toBeVisible();
     // The "add a custom deduction" and "create a group" surfaces are present.
     await expect(page.getByText("Tambah potongan kustom")).toBeVisible();
-    await expect(page.getByText("Buat grup")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buat grup" })).toBeVisible();
   });
 
   test("an employee page exposes the per-person deduction picker", async ({ page }) => {
     await page.goto("/employees");
-    const firstEmployee = page.getByRole("link").filter({ hasText: /.+/ }).first();
+    const firstEmployee = page.locator('tbody a[href^="/employees/"]').first();
     await firstEmployee.click();
     // The deductions card with group/manual modes is rendered.
     await expect(page.getByRole("heading", { name: "Potongan gaji" })).toBeVisible();
-    await expect(page.getByText("Pilih manual")).toBeVisible();
+    await expect(page.getByText("Pilih manual").first()).toBeVisible();
   });
 });

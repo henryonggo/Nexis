@@ -12,11 +12,14 @@ export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  retries: process.env.CI ? 2 : 1,
   reporter: process.env.CI ? "github" : "list",
   use: {
     baseURL,
     trace: "on-first-retry",
+    launchOptions: {
+      args: ["--disable-dev-shm-usage", "--no-sandbox", "--disable-gpu"],
+    },
   },
   projects: [
     // Signs in a seeded admin and writes the storageState the happy-path specs

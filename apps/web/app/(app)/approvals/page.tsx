@@ -5,7 +5,8 @@ import { isAdminRole } from "@/lib/roles";
 import { ICONS } from "@/lib/nav";
 import { PageHeader } from "@/components/page-header";
 import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Alert } from "@/components/ui/alert";
+import { SubmitButton } from "@/components/submit-button";
 import { EmptyState } from "@/components/empty-state";
 import { ClipboardCheck, Bot } from "lucide-react";
 import { decideApprovalRequest } from "./actions";
@@ -18,6 +19,12 @@ import { describePayload, isRunIdPayload } from "./describe-payload";
 // beyond the default serverless duration (Vercel caps by plan).
 export const maxDuration = 300;
 
+interface HaltItem {
+  code?: string;
+  message?: string;
+  needs?: string;
+}
+
 /**
  * The approval gate (PIVOT-PHASE-1: "agent proposes → owner confirms →
  * system executes") — Phase 1's only new UI surface. Lists agent-proposed
@@ -26,7 +33,11 @@ export const maxDuration = 300;
  * bound) via packages/agent-tools when it re-runs the tool.
  */
 
-export default async function ApprovalsPage() {
+export default async function ApprovalsPage({
+  searchParams,
+}: {
+  searchParams?: { request?: string };
+}) {
   const active = await getActiveCompany();
   if (!active) return null;
   const t = await getTranslations("approvals");
@@ -42,19 +53,39 @@ export default async function ApprovalsPage() {
       .limit(50),
     supabase
       .from("agent_cycles")
-      .select("id, instruction, status, finished_at, halts, pending_request_ids")
+      .select("id, instruction, status, finished_at, halts, pending_request_ids, final_text")
       .eq("company_id", active.id)
       .order("finished_at", { ascending: false })
       .limit(20),
   ]);
 
+  const now = new Date();
   const requests = data ?? [];
   const cycles = cycleData ?? [];
-  const pending = requests.filter((r) => r.status === "pending");
-  const decided = requests.filter((r) => r.status !== "pending");
-  const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" });
 
-  const now = new Date();
+  const pending = requests.filter((r) => r.status === "pending" && new Date(r.expires_at) > now);
+  const expiredPending = requests
+    .filter((r) => r.status === "pending" && new Date(r.expires_at) <= now)
+    .map((r) => ({ ...r, status: "expired" as const }));
+  const decided = [...expiredPending, ...requests.filter((r) => r.status !== "pending")];
+
+  const focusedId = searchParams?.request?.trim() || null;
+  const focusedPending = focusedId ? pending.find((r) => r.id === focusedId) : undefined;
+  const focusedOther =
+    focusedId && !focusedPending ? decided.find((r) => r.id === focusedId) : undefined;
+
+  const pendingIds = new Set(pending.map((r) => r.id));
+  const latestPendingCycle =
+    pending.length > 0
+      ? cycles.find(
+          (c) =>
+            Boolean(c.final_text) &&
+            (c.pending_request_ids?.some((id) => pendingIds.has(id)) ||
+              c.status === "awaiting_approval"),
+        )
+      : undefined;
+
+  const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" });
   const periodLabel = new Intl.DateTimeFormat("id-ID", {
     month: "long",
     year: "numeric",
@@ -64,12 +95,24 @@ export default async function ApprovalsPage() {
     <div className="space-y-6">
       <PageHeader icon={ICONS.approvals} title={t("title")} description={t("subtitle")} />
 
+      {focusedPending && <Alert variant="info">{t("focusedRequest")}</Alert>}
+      {focusedOther && (
+        <Alert variant="warning">
+          {t("focusedDecided", { status: t(`status.${focusedOther.status}`) })}
+        </Alert>
+      )}
+
       {isAdmin && (
         <AgentPanel
           defaultInstruction={t("agent.defaultInstruction", { period: periodLabel })}
           approvedRequests={requests
-            .filter((r) => r.status === "approved")
-            .map((r) => ({ id: r.id, toolName: r.tool_name, summary: r.summary }))}
+            .filter((r) => r.status === "approved" && new Date(r.expires_at) > now)
+            .map((r) => ({
+              id: r.id,
+              toolName: r.tool_name,
+              summary: r.summary,
+              payload: r.payload,
+            }))}
           labels={{
             title: t("agent.title"),
             description: t("agent.description"),
@@ -96,6 +139,16 @@ export default async function ApprovalsPage() {
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-ink">{t("pending")}</h2>
+        {latestPendingCycle?.final_text && (
+          <Card className="border-brand/25 bg-brand-050 p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-brand-dark">
+              {t("latestCycleSummary")}
+            </p>
+            <p className="mt-1.5 whitespace-pre-wrap text-sm text-ink">
+              {latestPendingCycle.final_text}
+            </p>
+          </Card>
+        )}
         {pending.length === 0 && (
           <Card className="p-5">
             <EmptyState icon={ClipboardCheck} title={t("empty")} />
@@ -104,8 +157,12 @@ export default async function ApprovalsPage() {
         {pending.map((req) => {
           const readablePayload = describePayload(req.tool_name, req.payload, t);
           const compactPayload = isRunIdPayload(req.tool_name);
+          const isFocused = focusedId === req.id;
           return (
-            <Card key={req.id} className="p-5">
+            <Card
+              key={req.id}
+              className={`p-5 ${isFocused ? "border-brand/50 ring-2 ring-brand" : ""}`}
+            >
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -128,7 +185,7 @@ export default async function ApprovalsPage() {
                   </p>
                   <details className="mt-2">
                     <summary className="cursor-pointer text-xs text-muted">{t("payload")}</summary>
-                    <pre className="mt-1 max-w-xl overflow-x-auto rounded bg-slate-50 p-2 text-xs">
+                    <pre className="mt-1 max-w-xl overflow-x-auto rounded border border-border bg-surface-2 p-2 text-xs text-ink">
                       {JSON.stringify(req.payload, null, 2)}
                     </pre>
                   </details>
@@ -138,16 +195,16 @@ export default async function ApprovalsPage() {
                     <form action={decideApprovalRequest}>
                       <input type="hidden" name="id" value={req.id} />
                       <input type="hidden" name="decision" value="approve" />
-                      <Button type="submit" size="sm">
+                      <SubmitButton size="sm" className="w-auto">
                         {t("approve")}
-                      </Button>
+                      </SubmitButton>
                     </form>
                     <form action={decideApprovalRequest}>
                       <input type="hidden" name="id" value={req.id} />
                       <input type="hidden" name="decision" value="reject" />
-                      <Button type="submit" size="sm" variant="outline">
+                      <SubmitButton size="sm" variant="outline" className="w-auto">
                         {t("reject")}
-                      </Button>
+                      </SubmitButton>
                     </form>
                   </div>
                 ) : (
@@ -168,29 +225,55 @@ export default async function ApprovalsPage() {
         ) : (
           <Card className="divide-y p-0">
             {cycles.map((cycle) => {
-              const haltCount = Array.isArray(cycle.halts) ? cycle.halts.length : 0;
+              const halts = Array.isArray(cycle.halts) ? (cycle.halts as HaltItem[]) : [];
+              const haltCount = halts.length;
               const pendingCount = cycle.pending_request_ids?.length ?? 0;
+              const hasDetails = Boolean(cycle.final_text) || haltCount > 0;
               return (
-                <div key={cycle.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm text-ink">{cycle.instruction}</p>
-                    {(haltCount > 0 || pendingCount > 0) && (
-                      <div className="mt-1 flex flex-wrap gap-3 text-xs text-muted">
-                        {haltCount > 0 && (
-                          <span>{t("agentHistory.haltsCount", { count: haltCount })}</span>
+                <div key={cycle.id} className="space-y-2 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm text-ink">{cycle.instruction}</p>
+                      {(haltCount > 0 || pendingCount > 0) && (
+                        <div className="mt-1 flex flex-wrap gap-3 text-xs text-muted">
+                          {haltCount > 0 && (
+                            <span>{t("agentHistory.haltsCount", { count: haltCount })}</span>
+                          )}
+                          {pendingCount > 0 && (
+                            <span>{t("agentHistory.pendingCount", { count: pendingCount })}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <AgentCycleStatusBadge status={cycle.status} />
+                      <span className="text-xs text-muted">
+                        {fmt.format(new Date(cycle.finished_at))}
+                      </span>
+                    </div>
+                  </div>
+                  {hasDetails && (
+                    <details className="text-xs">
+                      <summary className="cursor-pointer font-medium text-brand hover:underline">
+                        {t("agentHistory.details")}
+                      </summary>
+                      <div className="mt-2 space-y-2 rounded border border-border bg-surface-2 p-3 text-ink">
+                        {cycle.final_text && (
+                          <p className="whitespace-pre-wrap text-xs text-ink">{cycle.final_text}</p>
                         )}
-                        {pendingCount > 0 && (
-                          <span>{t("agentHistory.pendingCount", { count: pendingCount })}</span>
+                        {haltCount > 0 && (
+                          <ul className="list-disc space-y-1 pl-5 text-xs text-muted">
+                            {halts.map((h, idx) => (
+                              <li key={`${h.code ?? "halt"}-${idx}`}>
+                                {h.message}
+                                {h.needs ? ` (${h.needs})` : ""}
+                              </li>
+                            ))}
+                          </ul>
                         )}
                       </div>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-3">
-                    <AgentCycleStatusBadge status={cycle.status} />
-                    <span className="text-xs text-muted">
-                      {fmt.format(new Date(cycle.finished_at))}
-                    </span>
-                  </div>
+                    </details>
+                  )}
                 </div>
               );
             })}
@@ -211,7 +294,7 @@ export default async function ApprovalsPage() {
                 <div className="flex items-center gap-3">
                   <ApprovalStatusBadge status={req.status} />
                   <span className="text-xs text-muted">
-                    {fmt.format(new Date(req.decided_at ?? req.created_at))}
+                    {fmt.format(new Date(req.decided_at ?? req.expires_at ?? req.created_at))}
                   </span>
                 </div>
               </div>

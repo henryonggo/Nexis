@@ -702,6 +702,10 @@
       "type": "Type",
       "position": "Position",
       "department": "Department",
+      "joinDate": "Join date",
+      "joinDateHint": "Used to prorate mid-month new hires in their first payroll period.",
+      "effectiveFrom": "Effective from",
+      "effectiveFromHint": "Leave blank to follow the join date or the start of the current month.",
       "status": "Status",
       "baseSalaryNew": "Base salary (Rp / month)",
       "baseSalaryEdit": "Base salary (Rp/month)",
@@ -717,7 +721,7 @@
       "payTaxSection": "Payroll & tax",
       "ptkpStatus": "PTKP status",
       "npwp": "Employee NPWP (optional)",
-      "npwpHint": "Without an NPWP, PPh 21 is charged +20% (Stage 4).",
+      "npwpHint": "Without an NPWP, PPh 21 is charged a +20% surcharge.",
       "ktp": "ID number (KTP/NIK)",
       "ktpHint": "Citizen ID number, 16 digits.",
       "dailyCalcMode": "Daily portion calculated manually",
@@ -994,6 +998,17 @@
     "account": "Account",
     "payroll": {
       "heading": "Payroll & working days",
+      "region": "Minimum-wage province / region",
+      "regionHint": "Used to check statutory minimum-wage (UMP/UMK) compliance.",
+      "jkkRiskClass": "BPJS JKK workplace risk class",
+      "jkkHint": "Employer workplace accident insurance rate based on your company's industry classification.",
+      "jkkLevels": {
+        "very_low": "Very low — 0.24% (Office / Services)",
+        "low": "Low — 0.54% (Trade / Retail)",
+        "medium": "Medium — 0.89% (Milling / Manufacturing / Logistics)",
+        "high": "High — 1.27% (Construction / Heavy Transport)",
+        "very_high": "Very high — 1.74% (Mining / Extreme Risk)"
+      },
       "workDays": "Default working days",
       "workDaysHint": "Which weekdays staff are expected to work. Sets expected days for daily & mixed pay; an expected day with no attendance is an absence you can deduct for.",
       "workweekDays": "Workweek",
@@ -1019,17 +1034,25 @@
       "theme": "Visual Theme",
       "themeLabel": "Select a visual style:",
       "themeSoftUi": "Soft-UI Evolution (Default)",
+      "softUiDesc": "Warm neutrals, cobalt accents, and soft rounded cards",
       "themeMono": "Swiss Minimalist (Monochrome)",
+      "monoDesc": "High-contrast monochrome, sharp corners, zero shadows",
       "density": "Data Density",
       "densityLabel": "Layout density:",
       "densityStandard": "Standard",
+      "standardDesc": "Standard padding, row height, and layout spacing",
       "densityCompact": "Compact (Swiss Style)",
-      "mode": "Light Mode",
+      "compactDesc": "Compact rows and headers optimized for dense tables",
+      "mode": "Color Mode",
       "modeLight": "Light",
+      "lightDesc": "Light theme (default)",
       "modeDark": "Dark",
+      "darkDesc": "Dark theme",
       "modeSystem": "System",
+      "systemDesc": "Follow device setting",
       "save": "Save Appearance",
-      "saved": "Appearance preferences saved."
+      "saved": "Appearance preferences saved.",
+      "saveError": "Failed to save appearance settings."
     },
     "dangerZone": "Danger zone",
     "deactivate": {
@@ -1130,14 +1153,14 @@
         "Up to 100 employees",
         "Everything in Starter",
         "e-Bupot & SIPP export",
-        "API & webhooks"
+        "Agent approvals & audit trail"
       ]
     },
     "enterprise": {
-      "description": "Unlimited employees, SSO, and dedicated support. Contact us.",
+      "description": "Unlimited employees, multi-company management, and dedicated support. Contact us.",
       "features": [
         "Unlimited employees",
-        "SSO/SCIM",
+        "Multi-company",
         "Dedicated support",
         "SLA & onboarding"
       ]
@@ -1213,6 +1236,9 @@
     "payload": "Proposal details",
     "noSummary": "(no summary)",
     "notAdmin": "Only the owner/admin can decide requests.",
+    "focusedRequest": "Highlighting the proposal opened from your approval link.",
+    "focusedDecided": "The proposal from this link is already marked: {status}.",
+    "latestCycleSummary": "Latest agent calculation summary",
     "payloadDescription": {
       "createDraftPayrollRun": "Create the draft payroll run for {period}.",
       "runId": "Run ID: {runId}"
@@ -1221,7 +1247,8 @@
       "title": "Agent activity",
       "empty": "No agent cycles yet.",
       "haltsCount": "{count} to complete",
-      "pendingCount": "{count} proposal(s)"
+      "pendingCount": "{count} proposal(s)",
+      "details": "View cycle details"
     },
     "status": {
       "pending": "Pending",

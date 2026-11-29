@@ -39,16 +39,22 @@ export async function decideApprovalRequest(formData: FormData): Promise<void> {
   } = await supabase.auth.getUser();
   if (!user) return;
 
-  await supabase
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
     .from("approval_requests")
     .update({
       status: parsed.data.decision === "approve" ? "approved" : "rejected",
       decided_by: user.id,
-      decided_at: new Date().toISOString(),
+      decided_at: nowIso,
     })
     .eq("id", parsed.data.id)
     .eq("company_id", active.id)
-    .eq("status", "pending");
+    .eq("status", "pending")
+    .gt("expires_at", nowIso);
+
+  if (error) {
+    console.error("decideApprovalRequest failed", error);
+  }
 
   revalidatePath("/approvals");
 }
@@ -60,7 +66,7 @@ export interface AgentCycleState {
 }
 
 const cycleSchema = z.object({
-  instruction: z.string().trim().min(4).max(500),
+  instruction: z.string().trim().min(4).max(1000),
   /** Resume: an approved approval_requests id, paired with its tool name. */
   resumeRequestId: z.string().uuid().optional().or(z.literal("")),
   resumeTool: z.string().optional().or(z.literal("")),

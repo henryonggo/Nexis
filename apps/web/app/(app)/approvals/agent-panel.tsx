@@ -33,6 +33,7 @@ export interface ApprovedRequestProp {
   id: string;
   toolName: string;
   summary: string | null;
+  payload: unknown;
 }
 
 function SubmitButton({
@@ -85,39 +86,44 @@ export function AgentPanel({
 
       {approvedRequests.length > 0 && (
         <div className="mt-4 space-y-2">
-          {approvedRequests.map((req) => (
-            <form
-              key={req.id}
-              action={formAction}
-              className="flex flex-wrap items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 p-3"
-            >
-              <div className="min-w-0">
-                <span className="font-mono text-xs text-muted">{req.toolName}</span>
-                <p className="truncate text-sm text-ink">{req.summary}</p>
-              </div>
-              <input type="hidden" name="resumeRequestId" value={req.id} />
-              <input type="hidden" name="resumeTool" value={req.toolName} />
-              <input
-                type="hidden"
-                name="instruction"
-                value={`Lanjutkan siklus payroll: jalankan ${req.toolName} yang sudah disetujui.`}
-              />
-              <SubmitButton
-                label={labels.resume}
-                pendingLabel={labels.running}
-                variant="outline"
-                size="sm"
-              />
-            </form>
-          ))}
+          {approvedRequests.map((req) => {
+            const payloadJson = JSON.stringify(req.payload ?? {}).slice(0, 350);
+            return (
+              <form
+                key={req.id}
+                action={formAction}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-success/30 bg-success/10 p-3"
+              >
+                <div className="min-w-0">
+                  <span className="font-mono text-xs text-muted">{req.toolName}</span>
+                  <p className="truncate text-sm text-ink">{req.summary}</p>
+                </div>
+                <input type="hidden" name="resumeRequestId" value={req.id} />
+                <input type="hidden" name="resumeTool" value={req.toolName} />
+                <input
+                  type="hidden"
+                  name="instruction"
+                  value={`Lanjutkan siklus payroll: jalankan ${req.toolName} yang sudah disetujui dengan parameter ${payloadJson}.`}
+                />
+                <SubmitButton
+                  label={labels.resume}
+                  pendingLabel={labels.running}
+                  variant="outline"
+                  size="sm"
+                />
+              </form>
+            );
+          })}
         </div>
       )}
 
       {state.error && (
-        <p className="mt-3 rounded bg-red-50 p-3 text-sm text-red-700">{state.error}</p>
+        <Alert variant="destructive" className="mt-3">
+          {state.error}
+        </Alert>
       )}
       {state.result && (
-        <div className="mt-3 space-y-2 rounded bg-slate-50 p-3">
+        <div className="mt-3 space-y-2 rounded border border-border bg-surface-2 p-3">
           <p className="text-xs text-muted">
             {labels.statusLabel}:{" "}
             <span className="font-medium text-ink">

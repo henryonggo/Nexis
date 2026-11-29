@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 
 async function getDarkModeClass() {
   const cookieStore = await cookies();
-  const mode = cookieStore.get("nexis-mode")?.value || "system";
+  const mode = cookieStore.get("nexis-mode")?.value || "light";
 
   if (mode === "dark") {
     return "dark";
@@ -49,9 +49,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 }
                 const density = localStorage.getItem('nexis-density') || 'standard';
                 if (density === 'compact') {
-                  document.documentElement.classList.add('density-compact');
+                  document.documentElement.dataset.density = 'compact';
                 }
-                const mode = document.cookie.split('; ').find(row => row.startsWith('nexis-mode='))?.split('=')[1] || 'system';
+                const mode = document.cookie.split('; ').find(row => row.startsWith('nexis-mode='))?.split('=')[1] || 'light';
                 if (mode === 'system') {
                   if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
                     document.documentElement.classList.add('dark');

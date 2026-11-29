@@ -29,13 +29,23 @@ export default async function SettingsPage() {
   // Company-level payroll settings (owner/admin only).
   const active = await getActiveCompany();
   const canManageCompany = isAdminRole(active?.role ?? "");
-  const { data: companySettings } = canManageCompany
-    ? await supabase
-        .from("company_settings")
-        .select("workweek_days, work_days")
-        .eq("company_id", active!.id)
-        .maybeSingle()
-    : { data: null };
+  const [{ data: companySettings }, { data: wageRegions }] = canManageCompany
+    ? await Promise.all([
+        supabase
+          .from("company_settings")
+          .select("workweek_days, work_days, jkk_risk_class, region")
+          .eq("company_id", active!.id)
+          .maybeSingle(),
+        supabase.from("minimum_wages").select("region").order("region", { ascending: true }),
+      ])
+    : [{ data: null }, { data: null }];
+
+  const regionSet = new Set<string>(["DKI Jakarta", "Sumatera Selatan"]);
+  for (const row of wageRegions ?? []) {
+    if (row.region) regionSet.add(row.region);
+  }
+  if (companySettings?.region) regionSet.add(companySettings.region);
+  const availableRegions = Array.from(regionSet).sort((a, b) => a.localeCompare(b));
 
   return (
     <div className="max-w-xl space-y-6">
@@ -78,6 +88,9 @@ export default async function SettingsPage() {
           <PayrollSettingsForm
             workweekDays={companySettings?.workweek_days ?? 5}
             workDays={normalizeWorkDays(companySettings?.work_days)}
+            jkkRiskClass={companySettings?.jkk_risk_class ?? "very_low"}
+            region={companySettings?.region ?? "DKI Jakarta"}
+            availableRegions={availableRegions}
           />
         </section>
       )}

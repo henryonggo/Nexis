@@ -88,7 +88,7 @@ export default async function EmployeesPage() {
               <Button asChild variant="outline" size="sm">
                 <Link href="/employees/import" className="flex items-center gap-2">
                   <Upload className="h-4 w-4" />
-                  {t("import")}
+                  {t("import.submit")}
                 </Link>
               </Button>
               <Button asChild size="sm" className={atLimit ? "pointer-events-none opacity-60" : ""}>
@@ -142,42 +142,59 @@ export default async function EmployeesPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((e) => (
-                <TableRow key={e.id}>
-                  <TableCell className="text-ink">
-                    <span className="flex items-center gap-2">
-                      {(() => {
-                        const r = e.id ? readinessById.get(e.id) : undefined;
-                        if (!r) return null;
-                        const status = readinessStatus(r);
-                        const title =
-                          status === "incomplete"
-                            ? `${t("readiness.incomplete")}: ${r.issues.map((i) => t(`readiness.issue.${i}`)).join(", ")}`
-                            : status === "attention"
-                              ? t("readiness.attention")
-                              : t("readiness.ready");
-                        return (
+              {rows.map((e) => {
+                const r = e.id ? readinessById.get(e.id) : undefined;
+                const rStatus = r ? readinessStatus(r) : null;
+                const rTitle =
+                  r && rStatus === "incomplete"
+                    ? `${t("readiness.incomplete")}: ${r.issues.map((i) => t(`readiness.issue.${i}`)).join(", ")}`
+                    : rStatus === "attention"
+                      ? t("readiness.attention")
+                      : rStatus === "ready"
+                        ? t("readiness.ready")
+                        : "";
+                return (
+                  <TableRow key={e.id}>
+                    <TableCell className="text-ink">
+                      <span className="flex items-center gap-2">
+                        {rStatus && (
                           <span
-                            className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${READINESS_DOT[status]}`}
-                            title={title}
-                            aria-label={title}
+                            className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${READINESS_DOT[rStatus]}`}
+                            title={rTitle}
+                            aria-label={rTitle}
                           />
-                        );
-                      })()}
-                      <Link href={`/employees/${e.id}`} className="font-medium text-brand hover:underline">
-                        {e.full_name}
-                      </Link>
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-muted">{e.employee_no ?? "—"}</TableCell>
-                  <TableCell className="text-muted">{e.position ?? "—"}</TableCell>
-                  <TableCell className="text-muted">{e.department ?? "—"}</TableCell>
-                  <TableCell className="text-muted">{e.employment_type}</TableCell>
-                  <TableCell>
-                    <Badge variant={STATUS_VARIANT[e.status ?? ""] ?? "secondary"}>{e.status}</Badge>
-                  </TableCell>
-                </TableRow>
-              ))}
+                        )}
+                        <Link href={`/employees/${e.id}`} className="font-medium text-brand hover:underline">
+                          {e.full_name}
+                        </Link>
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-muted">{e.employee_no ?? "—"}</TableCell>
+                    <TableCell className="text-muted">{e.position ?? "—"}</TableCell>
+                    <TableCell className="text-muted">{e.department ?? "—"}</TableCell>
+                    <TableCell className="text-muted">
+                      {e.employment_type ? t(`employmentType.${e.employment_type}`) : "—"}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={STATUS_VARIANT[e.status ?? ""] ?? "secondary"}>
+                          {e.status ? t(`status.${e.status}`) : "—"}
+                        </Badge>
+                        {rStatus === "incomplete" && (
+                          <Badge variant="destructive" title={rTitle}>
+                            {rTitle}
+                          </Badge>
+                        )}
+                        {rStatus === "attention" && (
+                          <Badge variant="warning" title={rTitle}>
+                            {t("readiness.attention")}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </Card>
