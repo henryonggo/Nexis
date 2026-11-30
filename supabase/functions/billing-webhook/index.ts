@@ -63,6 +63,22 @@ async function verifyMidtransSignature(
   return timingSafeHexEqual(signatureKey, expectedHex);
 }
 
+async function timingSafeStringEqual(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const encoder = new TextEncoder();
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -170,7 +186,7 @@ serve(async (req) => {
       const allowMock = Deno.env.get("ALLOW_MOCK_BILLING_WEBHOOK") === "true";
       const mockSecret = Deno.env.get("BILLING_WEBHOOK_SECRET") || "";
       const providedSecret = req.headers.get("x-webhook-secret") || "";
-      if (!allowMock || !mockSecret || providedSecret !== mockSecret) {
+      if (!allowMock || !mockSecret || !(await timingSafeStringEqual(providedSecret, mockSecret))) {
         return new Response(JSON.stringify({ error: "Unauthorized billing webhook payload." }), {
           status: 401,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
