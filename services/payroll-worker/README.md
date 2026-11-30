@@ -1,22 +1,32 @@
 # Payroll Worker Service
 
-This is the background payroll calculation worker. It runs as a stateless Express HTTP service deployed on Google Cloud Run and triggered via GCP Cloud Tasks (or direct local trigger during development).
+This is the background payroll calculation worker. It runs as a stateless Express HTTP service deployed on Google Cloud Run and triggered via GCP Cloud Tasks (or direct bearer-authenticated POST during beta/local development).
 
 ## Features
 
-- Enforced idempotency checking: processes `queued` runs only.
-- Connects to Supabase with the service role key to bypass Row-Level Security (RLS) for processing.
-- Computes gross, BPJS, PPh 21, overtime pay, and December progressive tax reconciliations using the pure `@nexis/payroll` engine.
-- Generates downloadable PDF payslips and saves them to the private `payslips` Storage bucket.
-- Updates the final run totals and sets the status to `completed` or `failed`.
+- Enforced idempotency checking: processes `queued` (or legacy `draft`) runs only; duplicate triggers return `409`.
+- Connects to Supabase with the service role key to bypass Row-Level Security (RLS) for processing, with explicit `company_id` tenant scoping on every query.
+- Computes gross, BPJS, PPh 21 (PMK 168/2023 TER & December Article 17 reconciliation), THR, daily/mixed pay, configurable earnings, ADR 0006 mid-month proration, and overtime using the pure `@nexis/payroll` engine (1-Rp parity with `@nexis/agent-tools`).
+- Generates downloadable PDF payslips (`payslips` Storage bucket) and Excel compliance exports (`reports` Storage bucket).
+- Exposes `GET /healthz` for liveness/readiness checks and `Authorization: Bearer <PAYROLL_WORKER_TOKEN>` protection for `/process` and `/process-report`.
+
+## Environment Variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Yes | Supabase project URL (defaults to `http://127.0.0.1:54321` locally) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase service role key; worker exits immediately at startup if missing |
+| `PAYROLL_WORKER_TOKEN` | Recommended (mandatory in beta/public mode) | Shared bearer token verified via constant-time SHA-256 comparison (`Authorization: Bearer <token>`). Must match `PAYROLL_WORKER_TOKEN` on Vercel when using direct POST. |
+| `PORT` | No | Listening port (defaults to `3001`; Cloud Run sets `8080`) |
 
 ## Setup and Running Locally
 
-1. Make sure Node.js (>=20) and pnpm are installed.
-2. The worker loads environment variables from the monorepo root `.env` file. Ensure `SUPABASE_SERVICE_ROLE_KEY` and `NEXT_PUBLIC_SUPABASE_URL` are defined.
-3. Install dependencies:
+1. Make sure Node.js (>=20) and `pnpm` are installed.
+2. Ensure `SUPABASE_SERVICE_ROLE_KEY` and `NEXT_PUBLIC_SUPABASE_URL` are defined in `.env` (or `apps/web/.env.local`).
+3. Install dependencies and run tests:
    ```bash
    pnpm install
+   pnpm --filter @nexis/payroll-worker test
    ```
 4. Start the worker in development mode (hot-reloading):
    ```bash
@@ -24,54 +34,66 @@ This is the background payroll calculation worker. It runs as a stateless Expres
    ```
    The server will start listening on port `3001` (by default).
 
-## API Trigger
+## API Endpoints
 
-The worker exposes two `POST` endpoints for processing async jobs:
+### 1. Health Check
 
-### 1. Payroll Run Processing
+```bash
+curl http://localhost:3001/healthz
+# -> {"ok":true}
+```
 
-Processes a queued monthly or THR payroll run:
+### 2. Payroll Run Processing
+
+Processes a queued monthly, December reconciliation, or THR payroll run:
 
 ```bash
 curl -X POST http://localhost:3001/process \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $PAYROLL_WORKER_TOKEN" \
   -d '{"runId": "your-payroll-run-uuid"}'
 ```
 
-### 2. Report Job Export Processing
+### 3. Report Job Export Processing
 
-Asynchronously generates Excel exports (e.g. Payroll Summary, BPJS Contributions, e-Bupot PPh 21, BPJS SIPP) and writes them to the private `reports` Storage bucket:
+Asynchronously generates Excel exports (`payroll_summary`, `bpjs_contribution`, `pph21_ebupot`, `bpjs_sipp`) scoped strictly to `job.company_id` and writes them to the private `reports` Storage bucket:
 
 ```bash
 curl -X POST http://localhost:3001/process-report \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $PAYROLL_WORKER_TOKEN" \
   -d '{"jobId": "your-report-job-uuid"}'
 ```
 
-*Trigger Seam*: In local development, these are triggered via direct inline HTTP requests from Next.js server actions (found in `apps/web/lib/report-worker.ts`). In production, these should be queued via GCP Cloud Tasks to enforce rate-limiting and OIDC-authorized invocation.
+*Trigger Seam*: In beta/local development, these are triggered via direct POST requests from Next.js server actions (`apps/web/lib/payroll-worker.ts` and `apps/web/lib/report-worker.ts`) with `Authorization: Bearer $PAYROLL_WORKER_TOKEN`. In production, requests are queued via GCP Cloud Tasks using OIDC-authorized invocation.
 
 ## Cloud Run Deployment
 
-To deploy this worker to Google Cloud Run, you can use the provided deployment script `deploy.sh` or Terraform configurations in `infra/gcp/`.
+To deploy this worker to Google Cloud Run, use [deploy.sh](./deploy.sh) or the Terraform configuration in [infra/gcp/](../../infra/gcp/).
 
 ### Method A: Using the Deployment Script
 
-A helper script [deploy.sh](file:///c:/GIT/nexis/services/payroll-worker/deploy.sh) is provided to build the Docker image, push it to GCR, and deploy to Cloud Run.
+Both modes store `SUPABASE_SERVICE_ROLE_KEY` (and `PAYROLL_WORKER_TOKEN`, when set) in **GCP Secret Manager** and verify `GET /healthz` after deployment.
 
-#### Option 1: Beta Mode (Public Cloud Run / Direct POST)
-In Beta mode, the Cloud Run worker is public, and the app connects directly via a POST request, bypassing Cloud Tasks.
+#### Option 1: Beta Mode (Public Cloud Run + Bearer Token)
+
+In Beta mode, Cloud Run allows unauthenticated HTTP ingress (`--allow-unauthenticated`), so `deploy.sh` **requires** `PAYROLL_WORKER_TOKEN` (auto-generating a 32-byte hex token if omitted) to protect `/process` and `/process-report`.
+
 ```bash
-# Set variables and run in beta mode
 export SUPABASE_URL="https://your-project.supabase.co"
 export SUPABASE_SERVICE_ROLE_KEY="your-service-role-key"
+export PAYROLL_WORKER_TOKEN="your-shared-bearer-token" # optional: auto-generated if unset
 export MODE="beta"
 
 ./services/payroll-worker/deploy.sh
 ```
-*Note:* After deploying, configure `PAYROLL_WORKER_URL` on Vercel and ensure the other 4 vars are unset.
 
-#### Option 2: Production Mode (Private Cloud Run / Cloud Tasks)
-In Production mode, the worker is secure (private) and requests are routed through a Cloud Tasks queue using OIDC authentication.
+*Action on Vercel:* Configure `PAYROLL_WORKER_URL` and the matching `PAYROLL_WORKER_TOKEN`, and ensure the 4 Cloud Tasks vars (`GCP_PROJECT_ID`, `GCP_REGION`, `CLOUD_TASKS_QUEUE`, `PAYROLL_WORKER_INVOKER_SA`) are unset.
+
+#### Option 2: Production Mode (Private Cloud Run / Cloud Tasks OIDC)
+
+In Production mode, Cloud Run is private (`--no-allow-unauthenticated`) and requests are routed through Cloud Tasks using IAM OIDC authentication.
+
 ```bash
 export SUPABASE_URL="https://your-project.supabase.co"
 export SUPABASE_SERVICE_ROLE_KEY="your-service-role-key"
@@ -79,23 +101,28 @@ export MODE="prod"
 
 ./services/payroll-worker/deploy.sh
 ```
-*Note:* Configure all 5 environment variables on Vercel as shown in the script output.
 
----
+*Action on Vercel:* Configure all 5 environment variables printed by the script.
 
 ### Method B: Using Terraform (Production Mode)
 
-Terraform configurations are located in [infra/gcp/](file:///c:/GIT/nexis/infra/gcp/).
+Terraform configurations are located in [infra/gcp/](../../infra/gcp/):
 
-1. Initialize Terraform:
+```bash
+cd infra/gcp
+terraform init
+terraform apply \
+  -var="supabase_url=https://your-project.supabase.co" \
+  -var="supabase_service_role_key=your-service-role-key"
+```
+
+## Troubleshooting Cloud Run 500 Errors
+
+If `apps/web` reports `Worker responded 500` (with an HTML Cloud Run error page), the container likely exited at startup before Express bound to `$PORT`:
+
+1. Read recent Cloud Run logs:
    ```bash
-   cd infra/gcp
-   terraform init
+   gcloud run services logs read nexis-payroll-worker --region=asia-southeast1 --limit=50
    ```
-2. Apply the configuration:
-   ```bash
-   terraform apply \
-     -var="supabase_url=https://your-project.supabase.co" \
-     -var="supabase_service_role_key=your-service-role-key"
-   ```
-3. Set all 5 outputs as environment variables on Vercel.
+2. Look for `CRITICAL: SUPABASE_SERVICE_ROLE_KEY is missing in env.` — if present, verify Secret Manager secret `SUPABASE_SERVICE_ROLE_KEY` exists, has a valid version, and the Cloud Run runtime service account holds `roles/secretmanager.secretAccessor`, then re-run `./services/payroll-worker/deploy.sh`.
+3. Verify liveness directly via `curl -i "$PAYROLL_WORKER_URL/healthz"` (expected `200 {"ok":true}`).

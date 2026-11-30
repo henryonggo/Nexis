@@ -1,7 +1,6 @@
-import express, { type NextFunction, type Request, type Response } from "express";
+import express from "express";
 import dotenv from "dotenv";
 import path from "path";
-import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { createClient } from "@supabase/supabase-js";
 import PDFDocument from "pdfkit";
@@ -9,6 +8,7 @@ import { Writable } from "stream";
 import XLSX from "xlsx";
 import type { Database } from "@nexis/types";
 import { periodEnd, periodStart } from "@nexis/payroll";
+import { createWorkerAuthMiddleware } from "./auth";
 import {
   asPayrollConfigSnapshot,
   buildWorkerBulkEarnings,
@@ -49,6 +49,12 @@ if (!supabaseServiceKey) {
   process.exit(1);
 }
 
+if (!workerAuthToken && process.env.NODE_ENV === "production") {
+  console.warn(
+    "[Worker] PAYROLL_WORKER_TOKEN is unset in production; ensure Cloud Run ingress is gated via IAM OIDC (--no-allow-unauthenticated).",
+  );
+}
+
 const supabase = createClient<Database>(supabaseUrl, supabaseServiceKey, {
   auth: {
     persistSession: false,
@@ -56,27 +62,7 @@ const supabase = createClient<Database>(supabaseUrl, supabaseServiceKey, {
   },
 });
 
-/**
- * Verify `Authorization: Bearer <PAYROLL_WORKER_TOKEN>` whenever `PAYROLL_WORKER_TOKEN`
- * is configured on the worker (matches apps/web/lib/payroll-worker.ts). In IAM-only
- * Cloud Run deployments where PAYROLL_WORKER_TOKEN is unset, Cloud Run's OIDC layer
- * gates ingress before reaching Express.
- */
-function requireWorkerAuth(req: Request, res: Response, next: NextFunction): void {
-  if (!workerAuthToken) {
-    next();
-    return;
-  }
-  const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-  const expectedBuf = Buffer.from(workerAuthToken, "utf8");
-  const actualBuf = Buffer.from(token, "utf8");
-  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-    res.status(401).json({ error: "Unauthorized worker request." });
-    return;
-  }
-  next();
-}
+const requireWorkerAuth = createWorkerAuthMiddleware(workerAuthToken);
 
 function assertNoDbErrors(entries: readonly (readonly [string, { message: string } | null])[]): void {
   for (const [label, err] of entries) {
@@ -720,15 +706,19 @@ app.post("/process-report", requireWorkerAuth, async (req, res) => {
       { data: items, error: itemsErr },
     ] = await Promise.all([
       supabase.from("companies").select("name").eq("id", companyId).single(),
-      supabase.from("payroll_runs").select("*").eq("id", payrollRunId).single(),
-      supabase.from("payroll_items").select("*, employees(*, tax_profile(*))").eq("payroll_run_id", payrollRunId),
+      supabase.from("payroll_runs").select("*").eq("id", payrollRunId).eq("company_id", companyId).single(),
+      supabase
+        .from("payroll_items")
+        .select("*, employees(*, tax_profile(*))")
+        .eq("payroll_run_id", payrollRunId)
+        .eq("company_id", companyId),
     ]);
 
     if (companyErr) throw companyErr;
     if (runErr) throw runErr;
     if (itemsErr) throw itemsErr;
 
-    if (!run) throw new Error(`Payroll run ${payrollRunId} not found.`);
+    if (!run) throw new Error(`Payroll run ${payrollRunId} not found for company ${companyId}.`);
     if (!items || items.length === 0) throw new Error(`No payroll items found for run ${payrollRunId}.`);
 
     const companyName = company?.name || "Nexis Tenant";
