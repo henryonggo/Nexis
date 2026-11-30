@@ -20,6 +20,7 @@ export type OrchestratorEvent =
     }
   | { type: "approval_requested"; tool: string; requestId: string; summary: string }
   | { type: "approval_request_failed"; tool: string; error: string }
+  | { type: "notification_failed"; requestId: string; error: string }
   | { type: "refusal"; detail: string | null }
   | { type: "error"; message: string };
 
@@ -36,4 +37,6 @@ export interface CycleResult {
   recorded: boolean;
   /** Tool calls whose audit_logs insert failed (audit.recorded === false), in execution order. Empty when every tool call was audited. Distinct from `recorded`, which is the cycle-level agent_cycles row. */
   auditGaps: { tool: string; error: string }[];
+  /** Best-effort off-web approval digest sends (ADR 0005) that failed. Never gates the cycle. */
+  notificationGaps: { requestId: string; error: string }[];
 }

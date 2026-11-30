@@ -39,16 +39,22 @@ export async function decideApprovalRequest(formData: FormData): Promise<void> {
   } = await supabase.auth.getUser();
   if (!user) return;
 
-  await supabase
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
     .from("approval_requests")
     .update({
       status: parsed.data.decision === "approve" ? "approved" : "rejected",
       decided_by: user.id,
-      decided_at: new Date().toISOString(),
+      decided_at: nowIso,
     })
     .eq("id", parsed.data.id)
     .eq("company_id", active.id)
-    .eq("status", "pending");
+    .eq("status", "pending")
+    .gt("expires_at", nowIso);
+
+  if (error) {
+    console.error("decideApprovalRequest failed", error);
+  }
 
   revalidatePath("/approvals");
 }
@@ -56,14 +62,19 @@ export async function decideApprovalRequest(formData: FormData): Promise<void> {
 /** Serializable slice of a CycleResult for the client panel. */
 export interface AgentCycleState {
   error?: string;
-  result?: Pick<CycleResult, "status" | "finalText" | "halts" | "pendingApprovals" | "auditGaps">;
+  result?: Pick<
+    CycleResult,
+    "status" | "finalText" | "halts" | "pendingApprovals" | "auditGaps" | "notificationGaps"
+  >;
 }
 
 const cycleSchema = z.object({
-  instruction: z.string().trim().min(4).max(500),
+  instruction: z.string().trim().min(4).max(1000),
   /** Resume: an approved approval_requests id, paired with its tool name. */
   resumeRequestId: z.string().uuid().optional().or(z.literal("")),
   resumeTool: z.string().optional().or(z.literal("")),
+  effort: z.enum(["low", "medium", "high"]).optional().or(z.literal("")),
+  notifyApprovers: z.enum(["true", "false"]).optional().or(z.literal("")),
 });
 
 /**
@@ -79,6 +90,8 @@ export async function runAgentCycle(
     instruction: formData.get("instruction"),
     resumeRequestId: formData.get("resumeRequestId") ?? "",
     resumeTool: formData.get("resumeTool") ?? "",
+    effort: formData.get("effort") ?? "",
+    notifyApprovers: formData.get("notifyApprovers") ?? "",
   });
   if (!parsed.success) return { error: "Instruksi tidak valid." };
 
@@ -86,6 +99,8 @@ export async function runAgentCycle(
     parsed.data.resumeRequestId && parsed.data.resumeTool
       ? { [parsed.data.resumeTool]: parsed.data.resumeRequestId }
       : undefined;
+  const effort = parsed.data.effort ? parsed.data.effort : undefined;
+  const notifyApprovers = parsed.data.notifyApprovers !== "false";
 
   // Any throw (Anthropic 5xx, network, tool bug) must land in the panel's
   // error state, not Next's generic error page — the owner runs the dry run
@@ -95,6 +110,8 @@ export async function runAgentCycle(
     outcome = await runAgentCycleForActiveCompany({
       instruction: parsed.data.instruction,
       approvalTokens,
+      effort,
+      notifyApprovers,
     });
   } catch (err) {
     console.error("runAgentCycle failed", err);
@@ -107,6 +124,6 @@ export async function runAgentCycle(
   revalidatePath("/approvals");
   revalidatePath("/payroll");
   revalidatePath("/dashboard");
-  const { status, finalText, halts, pendingApprovals, auditGaps } = outcome.result;
-  return { result: { status, finalText, halts, pendingApprovals, auditGaps } };
+  const { status, finalText, halts, pendingApprovals, auditGaps, notificationGaps } = outcome.result;
+  return { result: { status, finalText, halts, pendingApprovals, auditGaps, notificationGaps } };
 }

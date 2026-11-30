@@ -51,11 +51,14 @@ function formatWorkerError(status: number, body: string | null): string {
 export async function enqueuePayrollRun(runId: string): Promise<EnqueueResult> {
   const config = cloudTasksConfig();
   if (config) {
+    // Minute-bucketed key dedupes double-clicks while allowing reactivated
+    // failed/cancelled runs (same runId) to enqueue a fresh Cloud Task later.
+    const minuteBucket = Math.floor(Date.now() / 60_000);
     return enqueueWorkerTask({
       config,
       path: "/process",
       body: { runId },
-      dedupeKey: `payroll-run-${runId}`,
+      dedupeKey: `payroll-run-${runId}-${minuteBucket}`,
     });
   }
 

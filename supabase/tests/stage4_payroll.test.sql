@@ -38,7 +38,7 @@ insert into tax_brackets (id, lower_bound, upper_bound, rate_bps, effective_from
   ('ef000000-0000-0000-0000-000000000002', 0, 60000000, 500, '2024-01-01');
 
 insert into ter_rates (id, category, income_lower, income_upper, rate_bps, effective_from) values
-  ('ef000000-0000-0000-0000-000000000003', 'A', 0, 5400000, 0, '2024-01-01');
+  ('ef000000-0000-0000-0000-000000000003', 'A', 0, 5400000, 0, '2099-01-01');
 
 insert into bpjs_config (id, key, rate_bps, effective_from) values
   ('ef000000-0000-0000-0000-000000000004', 'kes_employee', 100, '2024-01-01');

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { buildPayrollConfig } from "@nexis/payroll";
 import { defineTool } from "../tool";
 import type { HaltReason } from "../result";
-import { loadStatutoryInputs } from "./load-inputs";
+import { loadDecemberReconciliationInputs, loadStatutoryInputs } from "./load-inputs";
 import {
   computeEmployeeStatutory,
   effectiveOn,
@@ -11,23 +11,6 @@ import {
   type EarningLineOut,
   type StatutoryLine,
 } from "./statutory";
-
-/**
- * Read-only PPh 21 (TER method) computation for ONE monthly-paid employee.
- *
- * v0 scope (docs/pivot/PIVOT-PHASE-1.md): gross = base salary + fixed
- * allowances + taxable FIXED configurable earnings (manual per-employee rows,
- * same resolution rule as apps/web/lib/earnings.ts). The tool HALTS — never
- * silently under-computes — when any earning source it cannot compute exactly
- * exists for the period (approved overtime, percentage earnings, earning-group
- * assignment) or when a required input is missing. This is stricter than the
- * interactive run preview (apps/web/lib/payroll.ts), which substitutes TK/0 /
- * "low" defaults with warnings; an agent result feeding an approval queue must
- * be exact or absent.
- *
- * The computation itself lives in ./statutory.ts, shared with
- * compute_payroll_run so both tools provably apply identical rules.
- */
 
 export type { EarningLineOut };
 
@@ -39,6 +22,8 @@ export interface Pph21Output {
   /** Total of non-taxable earning lines — reported, never folded into gross. */
   nonTaxableEarnings: number;
   result: StatutoryLine["result"];
+  proration?: StatutoryLine["proration"];
+  reconciliation?: StatutoryLine["reconciliation"];
 }
 
 const inputSchema = z.object({
@@ -50,15 +35,35 @@ const inputSchema = z.object({
 export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, Pph21Output>({
   name: "compute_pph21_for_employee",
   description:
-    "Compute one monthly-paid employee's statutory monthly payroll breakdown (gross, BPJS, PPh 21 TER, net) for a period. Read-only; halts on any missing input instead of estimating.",
+    "Compute one monthly-paid employee's statutory payroll breakdown (gross, BPJS, PPh 21 TER for Jan–Nov or Art. 17 annual reconciliation for Dec, net). Read-only; halts on any missing/unmodeled input instead of estimating.",
   requiresApproval: false,
   input: inputSchema,
   async run(input, ctx) {
     const start = periodStart(input.year, input.month);
     const end = periodEnd(input.year, input.month);
 
-    const { empRes, compRes, taxRes, settingsRes, bpjsRes, terRes, otRes, earnTypesRes, earnRes, earnGroupRes } =
-      await loadStatutoryInputs(ctx, { start, end }, input.employeeId);
+    const [inputs, decOutcome] = await Promise.all([
+      loadStatutoryInputs(ctx, { start, end }, input.employeeId),
+      input.month === 12
+        ? loadDecemberReconciliationInputs(ctx, input.year, start, input.employeeId)
+        : Promise.resolve(null),
+    ]);
+
+    const {
+      empRes,
+      compRes,
+      taxRes,
+      settingsRes,
+      bpjsRes,
+      terRes,
+      otRes,
+      earnTypesRes,
+      earnRes,
+      earnGroupRes,
+      claimsRes,
+      loansRes,
+      manualDeductRes,
+    } = inputs;
 
     const employee = empRes.data;
     if (!employee) {
@@ -80,6 +85,9 @@ export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, P
         message: `${employee.full_name} has status "${employee.status}" — not part of an active payroll run.`,
       });
     }
+    if (decOutcome && "halt" in decOutcome) {
+      halts.push(...decOutcome.halt);
+    }
 
     const bpjsRows = effectiveOn(bpjsRes.data ?? [], start);
     const terRows = effectiveOn(terRes.data ?? [], start);
@@ -91,6 +99,10 @@ export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, P
       });
       return { halt: halts };
     }
+    if (halts.length > 0) return { halt: halts };
+
+    const annualConfig = decOutcome && "annualConfig" in decOutcome ? decOutcome.annualConfig : undefined;
+    const ytd = decOutcome && "ytdByEmployee" in decOutcome ? decOutcome.ytdByEmployee.get(employee.id) : undefined;
 
     const outcome = computeEmployeeStatutory({
       employee,
@@ -102,13 +114,17 @@ export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, P
       manualEarnings: earnRes.data ?? [],
       hasGroupAssignment: Boolean(earnGroupRes.data?.group_id),
       hasApprovedOvertime: (otRes.data ?? []).length > 0,
+      hasApprovedClaims: (claimsRes.data ?? []).length > 0,
+      hasScheduledLoans: (loansRes.data ?? []).length > 0,
+      hasManualDeductions: (manualDeductRes.data ?? []).length > 0,
       config: buildPayrollConfig(bpjsRows, terRows),
+      annualConfig,
+      ytd,
       periodStart: start,
       periodEnd: end,
     });
 
     if ("halts" in outcome) return { halt: [...halts, ...outcome.halts] };
-    if (halts.length > 0) return { halt: halts };
 
     const { line } = outcome;
     return {
@@ -119,6 +135,8 @@ export const computePph21ForEmployee = defineTool<z.infer<typeof inputSchema>, P
         earnings: line.earnings,
         nonTaxableEarnings: line.nonTaxableEarnings,
         result: line.result,
+        ...(line.proration ? { proration: line.proration } : {}),
+        ...(line.reconciliation ? { reconciliation: line.reconciliation } : {}),
       },
     };
   },

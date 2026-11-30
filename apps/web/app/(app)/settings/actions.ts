@@ -62,14 +62,16 @@ export async function updateNotifications(
 const payrollSettingsSchema = z.object({
   // Days in the workweek (5 or 6) — drives the Saturday rest-day overtime rule.
   workweekDays: z.coerce.number().int().min(5).max(7).default(5),
+  jkkRiskClass: z
+    .enum(["very_low", "low", "medium", "high", "very_high"])
+    .default("very_low"),
+  region: z.string().trim().min(2).max(80).default("DKI Jakarta"),
 });
 
 /**
- * Save company-level payroll/working-days settings: the workweek length (for
- * overtime) and the default weekly work schedule (which weekdays staff are
- * expected to work), which scales daily/mixed pay and defines absences. Owner/
- * admin only. `company_settings.work_days` is an `int[]` of ISO weekdays
- * (1=Mon…7=Sun).
+ * Save company-level payroll settings: UMP/UMK region, BPJS JKK risk class,
+ * workweek length (for overtime), and default weekly work schedule (`int[]`
+ * of ISO weekdays 1=Mon…7=Sun). Owner/admin only.
  */
 export async function updatePayrollSettings(
   _prev: PayrollSettingsState,
@@ -92,12 +94,16 @@ export async function updatePayrollSettings(
     .update({
       workweek_days: parsed.data.workweekDays,
       work_days: workDays,
+      jkk_risk_class: parsed.data.jkkRiskClass,
+      region: parsed.data.region,
+      updated_at: new Date().toISOString(),
     })
     .eq("company_id", active.id);
   if (error) return { error: error.message };
 
   revalidatePath("/settings");
   revalidatePath("/payroll", "layout");
+  revalidatePath("/approvals");
   return { ok: true };
 }
 

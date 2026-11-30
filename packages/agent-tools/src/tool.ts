@@ -32,6 +32,15 @@ export interface ToolContext {
   effects?: {
     /** Hand a queued run to the payroll worker (apps/web/lib/payroll-worker.ts). */
     enqueuePayrollRun?: (runId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+    /**
+     * Best-effort off-web approval digest (ADR 0005). Triggered only when a new
+     * pending approval request is opened; failure never blocks or fails the cycle.
+     */
+    notifyApprovalRequested?: (args: {
+      requestId: string;
+      toolName: string;
+      summary: string;
+    }) => Promise<{ ok: true } | { ok: false; error: string }>;
   };
 }
 

@@ -34,10 +34,9 @@ test.describe("dashboard — admin", () => {
       );
     } else {
       await expect(page.getByText("Semua beres")).toBeVisible();
-      await expect(page.getByRole("link", { name: "Jalankan agen penggajian" })).toHaveAttribute(
-        "href",
-        "/approvals",
-      );
+      await expect(
+        page.getByRole("link", { name: "Jalankan agen penggajian", exact: true }),
+      ).toHaveAttribute("href", "/approvals");
     }
   });
 

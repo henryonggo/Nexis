@@ -28,6 +28,7 @@ export interface CreateDraftRunOutput {
   /** true when a cancelled/failed run for the period was reactivated. */
   reactivated: boolean;
   period: { year: number; month: number };
+  runType: "monthly" | "thr";
   employeeCount: number;
   totals: PayrollRunOutput["totals"];
 }
@@ -35,12 +36,14 @@ export interface CreateDraftRunOutput {
 const inputSchema = z.object({
   year: z.number().int().min(2020).max(2100),
   month: z.number().int().min(1).max(12),
+  /** Optional run type ("monthly" default, or "thr" for PP 36/2021 holiday bonus). */
+  runType: z.enum(["monthly", "thr"]).optional(),
 });
 
 export const createDraftPayrollRun = defineTool<z.infer<typeof inputSchema>, CreateDraftRunOutput>({
   name: "create_draft_payroll_run",
   description:
-    "Create (or reactivate) the draft monthly payroll run for a period, snapshotting rates and totals. MUTATES STATE — requires an approval token. Halts if any active employee cannot be computed exactly or lacks a bank account.",
+    "Create (or reactivate) the draft payroll run (monthly, December Art. 17 reconciliation, or THR when runType='thr') for a period, snapshotting rates and totals. MUTATES STATE — requires an approval token. Halts if any active employee cannot be computed exactly or lacks a bank account.",
   requiresApproval: true,
   input: inputSchema,
   async run(input, ctx) {
@@ -96,7 +99,7 @@ export const createDraftPayrollRun = defineTool<z.infer<typeof inputSchema>, Cre
       // between this writer and the reader fails at typecheck.
       config_snapshot: {
         effectiveDate: computed.effectiveDate,
-        runType: "monthly",
+        runType: computed.runType,
         config: {
           bpjsKesEmployeeBps: computed.config.bpjsKesEmployeeBps,
           bpjsKesEmployerBps: computed.config.bpjsKesEmployerBps,
@@ -128,6 +131,7 @@ export const createDraftPayrollRun = defineTool<z.infer<typeof inputSchema>, Cre
           runId: existing.id,
           reactivated: true,
           period: { year: input.year, month: input.month },
+          runType: computed.runType,
           employeeCount: computed.lines.length,
           totals: computed.totals,
         },
@@ -153,6 +157,7 @@ export const createDraftPayrollRun = defineTool<z.infer<typeof inputSchema>, Cre
         runId: inserted.id,
         reactivated: false,
         period: { year: input.year, month: input.month },
+        runType: computed.runType,
         employeeCount: computed.lines.length,
         totals: computed.totals,
       },

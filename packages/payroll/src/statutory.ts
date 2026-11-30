@@ -41,7 +41,7 @@ export function effectiveOn<T extends { effective_from: string; effective_to: st
 
 /** Sum a compensation.fixed_allowances JSON blob (number | {amount}[] | map). */
 export function sumFixedAllowances(value: unknown): Rupiah {
-  if (typeof value === "number") return Math.round(value);
+  if (typeof value === "number") return Number.isFinite(value) ? Math.round(value) : 0;
   if (Array.isArray(value)) {
     return value.reduce<number>((acc, item) => {
       const amount =

@@ -1,0 +1,15 @@
+# Supply-chain & compliance review gates (Briefings 94 & 110)
+/.github/                     @henryonggo
+/CLAUDE.md                    @henryonggo
+/AGENTS.md                    @henryonggo
+/.claude/                     @henryonggo
+/.mcp.json                    @henryonggo
+/.vscode/                     @henryonggo
+/pnpm-lock.yaml               @henryonggo
+/Dockerfile                   @henryonggo
+/supabase/                    @henryonggo
+/services/payroll-worker/     @henryonggo
+/packages/payroll/            @henryonggo
+/packages/money/              @henryonggo
+/packages/agent-tools/        @henryonggo
+/packages/orchestrator/       @henryonggo

@@ -62,24 +62,35 @@ export async function updateSession(request: NextRequest) {
     path.startsWith("/forgot-password") ||
     path.startsWith("/auth");
   const isProtected =
+    path.startsWith("/approvals") ||
     path.startsWith("/dashboard") ||
     path.startsWith("/onboarding") ||
     path.startsWith("/account") ||
     path.startsWith("/attendance") ||
     path.startsWith("/employees") ||
+    path.startsWith("/earnings") ||
+    path.startsWith("/deductions") ||
     path.startsWith("/leave") ||
     path.startsWith("/claims") ||
     path.startsWith("/loans") ||
     path.startsWith("/payroll") ||
+    path.startsWith("/payslips") ||
     path.startsWith("/reports") ||
     path.startsWith("/billing") ||
     path.startsWith("/audit") ||
-    path.startsWith("/members");
+    path.startsWith("/members") ||
+    path.startsWith("/access") ||
+    path.startsWith("/settings") ||
+    path.startsWith("/profile") ||
+    path.startsWith("/companies") ||
+    path.startsWith("/superadmin");
 
   if (!user && isProtected) {
     const url = request.nextUrl.clone();
+    const target = `${path}${request.nextUrl.search}`;
     url.pathname = "/sign-in";
-    url.searchParams.set("redirectTo", path);
+    url.search = "";
+    url.searchParams.set("redirectTo", target);
     return NextResponse.redirect(url);
   }
 

@@ -145,6 +145,32 @@ describe("overtime classification + entry aggregation (shared with worker)", () 
     expect(pay).toBe(390_000);
   });
 
+  it("applies 1st-hour weekday tier and rest-day caps per calendar date, not monthly sum", () => {
+    // Two separate weekdays of 2h each: each date gets 1h×1.5 (30k) + 1h×2.0 (40k) = 70k → 140k total.
+    const twoWeekdays = computeOvertimePayFromEntries({
+      entries: [
+        { date: "2026-06-15", durationMinutes: 120 }, // Mon
+        { date: "2026-06-17", durationMinutes: 120 }, // Wed
+      ],
+      monthlyWage: 3_460_000,
+      holidayDates: holidays,
+      workweekDays: 5,
+    });
+    expect(twoWeekdays).toBe(140_000);
+
+    // Two Sundays of 8h each (16h cumulative across month): each Sunday earns 8×40k = 320k → 640k total.
+    const twoSundays = computeOvertimePayFromEntries({
+      entries: [
+        { date: "2026-06-14", durationMinutes: 480 },
+        { date: "2026-06-21", durationMinutes: 480 },
+      ],
+      monthlyWage: 3_460_000,
+      holidayDates: holidays,
+      workweekDays: 5,
+    });
+    expect(twoSundays).toBe(640_000);
+  });
+
   it("is zero with no entries", () => {
     expect(
       computeOvertimePayFromEntries({ entries: [], monthlyWage: 3_460_000, holidayDates: holidays, workweekDays: 5 }),

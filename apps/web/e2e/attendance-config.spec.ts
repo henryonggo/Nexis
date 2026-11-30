@@ -25,7 +25,7 @@ test.describe("attendance config — admin happy path", () => {
 
   test("admin reaches config from the board and can switch tabs", async ({ page }) => {
     await page.goto("/attendance");
-    await page.getByRole("link", { name: "Pengaturan" }).click();
+    await page.getByRole("main").getByRole("link", { name: "Pengaturan" }).click();
 
     await expect(page).toHaveURL(/\/attendance\/config/);
     await expect(page.getByRole("heading", { name: "Pengaturan Kehadiran" })).toBeVisible();
@@ -37,8 +37,8 @@ test.describe("attendance config — admin happy path", () => {
     await page.getByRole("tab", { name: "Shift" }).click();
     await expect(page.getByRole("button", { name: "Tambah shift" })).toBeVisible();
 
-    // Holiday seed is present but disabled until the seed RPC lands (G6 handoff).
+    // Holiday seed button is enabled now that seed_national_holidays RPC is live.
     await page.getByRole("tab", { name: "Hari Libur" }).click();
-    await expect(page.getByRole("button", { name: /Isi libur/ })).toBeDisabled();
+    await expect(page.getByRole("button", { name: /Isi libur/ })).toBeEnabled();
   });
 });

@@ -98,8 +98,27 @@ export const TER_RATES = [
   { category: "C", income_lower: 6_950_001, rate_bps: 50, ...REF },
 ];
 
+export const PTKP_RATES = [
+  { status: "TK/0", annual_amount: 54_000_000, ...REF },
+  { status: "TK/1", annual_amount: 58_500_000, ...REF },
+  { status: "TK/2", annual_amount: 63_000_000, ...REF },
+  { status: "TK/3", annual_amount: 67_500_000, ...REF },
+  { status: "K/0", annual_amount: 58_500_000, ...REF },
+  { status: "K/1", annual_amount: 63_000_000, ...REF },
+  { status: "K/2", annual_amount: 67_500_000, ...REF },
+  { status: "K/3", annual_amount: 72_000_000, ...REF },
+];
+
+export const TAX_BRACKETS = [
+  { lower_bound: 0, upper_bound: 60_000_000, rate_bps: 500, ...REF },
+  { lower_bound: 60_000_000, upper_bound: 250_000_000, rate_bps: 1_500, ...REF },
+  { lower_bound: 250_000_000, upper_bound: 500_000_000, rate_bps: 2_500, ...REF },
+  { lower_bound: 500_000_000, upper_bound: 5_000_000_000, rate_bps: 3_000, ...REF },
+  { lower_bound: 5_000_000_000, upper_bound: null, rate_bps: 3_500, ...REF },
+];
+
 /**
- * Every table the two read-only tools touch, in a consistent happy state.
+ * Every table the read-only and draft tools touch, in a consistent happy state.
  * Deep-cloned so a test mutating a row can't leak into the next test.
  */
 export function baseTables() {
@@ -110,6 +129,10 @@ export function baseTables() {
     company_settings: COMPANY_SETTINGS,
     bpjs_config: BPJS_CONFIG,
     ter_rates: TER_RATES,
+    ptkp_rates: PTKP_RATES,
+    tax_brackets: TAX_BRACKETS,
+    payroll_runs: [] as Record<string, unknown>[],
+    payroll_items: [] as Record<string, unknown>[],
     overtime_entries: [] as Record<string, unknown>[],
     custom_earning_types: [] as Record<string, unknown>[],
     employee_earning: [] as Record<string, unknown>[],

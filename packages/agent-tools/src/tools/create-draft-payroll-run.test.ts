@@ -162,4 +162,28 @@ describe("create_draft_payroll_run", () => {
     expect(result.reasons.map((r) => r.code)).toContain("missing_tax_profile");
     expect(fake.inserts.payroll_runs ?? []).toHaveLength(0);
   });
+
+  it("inserts a THR draft run with config_snapshot.runType='thr' and 0 BPJS/PPh 21", async () => {
+    const { context, fake } = makeCtx(readyTables());
+    const result = await executeTool(
+      createDraftPayrollRun,
+      { year: 2027, month: 3, runType: "thr" },
+      context,
+    );
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    expect(result.data.runType).toBe("thr");
+    expect(result.data.totals).toEqual({
+      gross: 15_000_000,
+      bpjsEmployee: 0,
+      bpjsEmployer: 0,
+      pph21: 0,
+      net: 15_000_000,
+      nonTaxableEarnings: 0,
+    });
+    const inserted = fake.inserts.payroll_runs?.[0];
+    const snapshot = inserted!.config_snapshot as { runType: string };
+    expect(snapshot.runType).toBe("thr");
+  });
 });

@@ -1,31 +1,30 @@
-import express from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import dotenv from "dotenv";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { createClient } from "@supabase/supabase-js";
 import PDFDocument from "pdfkit";
 import { Writable } from "stream";
 import XLSX from "xlsx";
 import type { Database } from "@nexis/types";
+import { periodEnd, periodStart } from "@nexis/payroll";
 import {
-  buildPayrollConfig,
-  buildAnnualTaxConfig,
-  computeMonthlyPayroll,
-  computeDecemberReconciliation,
-  computeThr,
-  ptkpCategory,
-  computeOvertimePayFromEntries,
-  type EmployeePayrollInput,
-  type JkkRiskClass,
-  type PtkpStatus,
-  type TerCategory,
-  type PayrollConfigSnapshot,
-} from "@nexis/payroll";
+  asPayrollConfigSnapshot,
+  buildWorkerBulkEarnings,
+  computeWorkerEmployeeItem,
+  inferRunType,
+  resolveAnnualConfig,
+  resolveWorkerPayrollConfig,
+  type WorkerCompRow,
+  type WorkerCustomEarningType,
+} from "./compute";
 
-// Load environment variables
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
+dotenv.config({ path: path.resolve(__dirname, "../../apps/web/.env.local") });
 dotenv.config({ path: path.resolve(__dirname, "../../../apps/web/.env.local") });
 dotenv.config();
 
@@ -35,13 +34,21 @@ app.use(express.json());
 const PORT = process.env.PORT || 3001;
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "http://127.0.0.1:54321";
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const workerAuthToken = process.env.PAYROLL_WORKER_TOKEN?.trim() || "";
+
+/** Liveness/readiness probe — responds even before checking job auth so Cloud Run can inspect health. */
+app.get("/healthz", (_req, res) => {
+  if (!supabaseServiceKey) {
+    return res.status(503).json({ ok: false, error: "SUPABASE_SERVICE_ROLE_KEY is missing in env." });
+  }
+  return res.status(200).json({ ok: true });
+});
 
 if (!supabaseServiceKey) {
   console.error("CRITICAL: SUPABASE_SERVICE_ROLE_KEY is missing in env.");
   process.exit(1);
 }
 
-// Service role client bypasses RLS to allow backend worker writes
 const supabase = createClient<Database>(supabaseUrl, supabaseServiceKey, {
   auth: {
     persistSession: false,
@@ -49,69 +56,32 @@ const supabase = createClient<Database>(supabaseUrl, supabaseServiceKey, {
   },
 });
 
-// `configSnapshot` is accepted for parity with its call sites and future use,
-// but PayrollConfigSnapshot (the frozen @nexis/payroll contract) carries only
-// BPJS/TER config — never FX rates — so the rate always comes from the
-// `exchange_rates` table as of the run's effective date.
-function convertToIdr(amountMinor: number, currencyCode: string, currencies: any[], exchangeRates: any[], effectiveDateStr: string, _configSnapshot: PayrollConfigSnapshot | null): number {
-  if (currencyCode === "IDR") return amountMinor;
-  const currency = currencies.find(c => c.code === currencyCode);
-  const decimals = currency ? currency.decimals : 2;
-
-  const activeRates = (exchangeRates || [])
-    .filter(r => r.quote === currencyCode && r.base === "IDR" && r.effective_from <= effectiveDateStr)
-    .sort((a, b) => b.effective_from.localeCompare(a.effective_from));
-  const exRate = activeRates[0];
-  const rate = exRate ? Number(exRate.rate) : 1;
-
-  const amountMajor = amountMinor / Math.pow(10, decimals);
-  return Math.round(amountMajor * rate);
-}
-
-function convertFromIdr(amountIdr: number, currencyCode: string, currencies: any[], exchangeRates: any[], effectiveDateStr: string, _configSnapshot: PayrollConfigSnapshot | null): number {
-  if (currencyCode === "IDR") return amountIdr;
-  const currency = currencies.find(c => c.code === currencyCode);
-  const decimals = currency ? currency.decimals : 2;
-
-  const activeRates = (exchangeRates || [])
-    .filter(r => r.quote === currencyCode && r.base === "IDR" && r.effective_from <= effectiveDateStr)
-    .sort((a, b) => b.effective_from.localeCompare(a.effective_from));
-  const exRate = activeRates[0];
-  const rate = exRate ? Number(exRate.rate) : 1;
-
-  const amountMajor = amountIdr / rate;
-  return Math.round(amountMajor * Math.pow(10, decimals));
-}
-
-/** Sum fixed allowances helper */
-function sumFixedAllowances(value: unknown): number {
-  if (typeof value === "number") return Math.round(value);
-  if (Array.isArray(value)) {
-    return value.reduce<number>((acc, item) => {
-      const amount = typeof item === "number" ? item : Number((item as { amount?: unknown })?.amount ?? 0);
-      return acc + (Number.isFinite(amount) ? Math.round(amount) : 0);
-    }, 0);
+/**
+ * Verify `Authorization: Bearer <PAYROLL_WORKER_TOKEN>` whenever `PAYROLL_WORKER_TOKEN`
+ * is configured on the worker (matches apps/web/lib/payroll-worker.ts). In IAM-only
+ * Cloud Run deployments where PAYROLL_WORKER_TOKEN is unset, Cloud Run's OIDC layer
+ * gates ingress before reaching Express.
+ */
+function requireWorkerAuth(req: Request, res: Response, next: NextFunction): void {
+  if (!workerAuthToken) {
+    next();
+    return;
   }
-  if (value && typeof value === "object") {
-    return Object.values(value as Record<string, unknown>).reduce<number>((acc, v) => {
-      const amount = Number(v);
-      return acc + (Number.isFinite(amount) ? Math.round(amount) : 0);
-    }, 0);
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const expectedBuf = Buffer.from(workerAuthToken, "utf8");
+  const actualBuf = Buffer.from(token, "utf8");
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    res.status(401).json({ error: "Unauthorized worker request." });
+    return;
   }
-  return 0;
+  next();
 }
 
-/** Compute months of tenure for THR proration */
-function monthsOfService(joinDate: string | null, year: number, month: number): number {
-  if (!joinDate) return 12; // default to full entitlement
-  const join = new Date(joinDate);
-  const periodEnd = new Date(Date.UTC(year, month, 0)); // last day of the month
-  if (Number.isNaN(join.getTime())) return 12;
-  const months =
-    (periodEnd.getUTCFullYear() - join.getUTCFullYear()) * 12 +
-    (periodEnd.getUTCMonth() - join.getUTCMonth()) +
-    1;
-  return Math.max(0, months);
+function assertNoDbErrors(entries: readonly (readonly [string, { message: string } | null])[]): void {
+  for (const [label, err] of entries) {
+    if (err) throw new Error(`Failed loading ${label}: ${err.message}`);
+  }
 }
 
 /** Convert timestamp to Asia/Jakarta YYYY-MM-DD date string */
@@ -121,66 +91,39 @@ function getJakartaDate(timestamptzStr: string | Date): string {
     timeZone: "Asia/Jakarta",
     year: "numeric",
     month: "2-digit",
-    day: "2-digit"
+    day: "2-digit",
   });
   return formatter.format(d);
 }
 
-/**
- * Narrow `payroll_runs.config_snapshot` (untyped jsonb) to the frozen
- * PayrollConfigSnapshot contract (@nexis/payroll) instead of trusting it
- * blind. Rows written before this contract existed, or corrupted rows,
- * safely fall through to `null` rather than propagating a bad shape.
- */
-function asPayrollConfigSnapshot(value: unknown): PayrollConfigSnapshot | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Record<string, unknown>;
-  if (
-    typeof v.effectiveDate !== "string" ||
-    (v.runType !== "monthly" && v.runType !== "thr") ||
-    typeof v.config !== "object" ||
-    v.config === null
-  ) {
-    return null;
-  }
-  return v as unknown as PayrollConfigSnapshot;
-}
-
-/** Filter rows by effective date range */
-function effectiveOn<T extends { effective_from: string; effective_to: string | null }>(
-  rows: T[],
-  date: string,
-): T[] {
-  return rows.filter(
-    (r) => r.effective_from <= date && (r.effective_to == null || r.effective_to >= date),
-  );
-}
-
 /** PDF generator streaming to Buffer */
-function generatePayslipPdfBuffer(data: any): Promise<Buffer> {
+function generatePayslipPdfBuffer(data: Record<string, any>): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 50, size: "A4" });
     const chunks: Buffer[] = [];
     const stream = new Writable({
-      write(chunk, encoding, callback) {
+      write(chunk, _encoding, callback) {
         chunks.push(chunk);
         callback();
       },
     });
     doc.pipe(stream);
 
-    // Header
     doc.fontSize(20).text("SLIP GAJI (PAYSLIP)", { align: "center" });
     doc.fontSize(10).text("Nexis HR & Payroll System", { align: "center" });
     doc.moveDown(2);
 
-    // Metadata Table Outline
     doc.fontSize(11).font("Helvetica-Bold").text(`Perusahaan: ${data.companyName}`);
     doc.font("Helvetica").fontSize(10).text(`Nama Karyawan: ${data.employeeName}`);
     doc.text(`Bulan / Tahun: ${data.period}`);
     doc.text(`Status PTKP: ${data.ptkpStatus}`);
     doc.text(`NPWP: ${data.hasNpwp ? data.npwp : "Tidak Ada"}`);
-    doc.text(`Tipe Run: ${data.runType.toUpperCase()}`);
+    doc.text(`Tipe Run: ${String(data.runType).toUpperCase()}`);
+    if (data.proration) {
+      doc.text(
+        `Prorata Karyawan Baru: ${data.proration.workedDays}/${data.proration.totalDays} hari kerja (mulai ${data.proration.hireDate})`,
+      );
+    }
     if (data.payCurrency && data.payCurrency !== "IDR") {
       doc.text(`Mata Uang Pembayaran (Pay Currency): ${data.payCurrency}`);
       doc.text(`Kurs (Exchange Rate): 1 ${data.payCurrency} = Rp ${data.payCurrencyExchangeRate.toLocaleString("id-ID")}`);
@@ -214,11 +157,10 @@ function generatePayslipPdfBuffer(data: any): Promise<Buffer> {
 
       const fxCurr = data.payCurrency || "IDR";
 
-      // Income Section
       doc.fontSize(12).font("Helvetica-Bold").text("PENGHASILAN (EARNINGS)", { underline: true });
       doc.font("Helvetica").fontSize(10);
       if (data.daysWorked !== null && data.daysWorked !== undefined) {
-        doc.text(`Gaji Pokok (Daily rate x ${data.daysWorked} days): ${appendFX(data.baseSalary, data.payCurrencyBaseSalary, fxCurr)}`);
+        doc.text(`Gaji Pokok (${data.daysWorked} hari kerja): ${appendFX(data.baseSalary, data.payCurrencyBaseSalary, fxCurr)}`);
       } else {
         doc.text(`Gaji Pokok: ${appendFX(data.baseSalary, data.payCurrencyBaseSalary, fxCurr)}`);
       }
@@ -230,7 +172,6 @@ function generatePayslipPdfBuffer(data: any): Promise<Buffer> {
       doc.font("Helvetica-Bold").text(`Total Penghasilan Kotor (Gross): Rp ${data.grossPay.toLocaleString("id-ID")}`);
       doc.font("Helvetica").moveDown(1.5);
 
-      // Deductions Section
       doc.fontSize(12).font("Helvetica-Bold").text("POTONGAN (DEDUCTIONS)", { underline: true });
       doc.font("Helvetica").fontSize(10);
       doc.text(`BPJS Kesehatan (Karyawan): Rp ${data.bpjsKesEmployee.toLocaleString("id-ID")}`);
@@ -240,20 +181,24 @@ function generatePayslipPdfBuffer(data: any): Promise<Buffer> {
       if (data.loanDeduction && data.loanDeduction > 0) {
         doc.text(`Potongan Pinjaman (Loan): Rp ${data.loanDeduction.toLocaleString("id-ID")}`);
       }
+      if (data.manualDeduction && data.manualDeduction > 0) {
+        doc.text(`Potongan Lainnya / Absensi: Rp ${data.manualDeduction.toLocaleString("id-ID")}`);
+      }
       doc.font("Helvetica-Bold").text(`Total Potongan: Rp ${data.totalDeductions.toLocaleString("id-ID")}`);
       doc.font("Helvetica").moveDown(1.5);
 
       doc.moveTo(50, doc.y).lineTo(550, doc.y).stroke();
       doc.moveDown(1);
 
-      // Net Pay
+      if (data.nonTaxableEarnings && data.nonTaxableEarnings > 0) {
+        doc.text(`Tunjangan Non-Pajak: Rp ${data.nonTaxableEarnings.toLocaleString("id-ID")}`);
+      }
       if (data.reimbursementNonTaxable && data.reimbursementNonTaxable > 0) {
         doc.text(`Reimbursement (Non-taxable): Rp ${data.reimbursementNonTaxable.toLocaleString("id-ID")}`);
       }
       doc.fontSize(14).font("Helvetica-Bold").text(`TAKE HOME PAY (NET): ${appendFX(data.netPay, data.payCurrencyNetPay, fxCurr)}`);
       doc.font("Helvetica").moveDown(2);
 
-      // Employer Contributions
       doc.fontSize(10).font("Helvetica-Bold").text("KONTRIBUSI PERUSAHAAN (INFORMASIONAL):", { underline: true });
       doc.font("Helvetica");
       doc.text(`BPJS Kesehatan (Perusahaan 4%): Rp ${data.bpjsKesEmployer.toLocaleString("id-ID")}`);
@@ -270,7 +215,7 @@ function generatePayslipPdfBuffer(data: any): Promise<Buffer> {
 }
 
 /** Run Processing Endpoint */
-app.post("/process", async (req, res) => {
+app.post("/process", requireWorkerAuth, async (req, res) => {
   const { runId } = req.body;
   if (!runId || typeof runId !== "string") {
     return res.status(400).json({ error: "runId parameter is required." });
@@ -279,12 +224,6 @@ app.post("/process", async (req, res) => {
   console.log(`[Worker] Received process request for run: ${runId}`);
 
   try {
-    // 1. Atomically transition run to processing. `processing` is included so a
-    // run left stuck there by a previous attempt that crashed/timed out mid-job
-    // (the container was killed before it could finalize) can be recovered by a
-    // retry — otherwise it would 409 forever and never complete. Re-processing is
-    // idempotent: step 3 clears any payroll_items the prior attempt wrote.
-    // `draft` stays in this list until the legacy manual path is retired (post-dry-run decision) — not tightened here.
     const { data: run, error: runError } = await supabase
       .from("payroll_runs")
       .update({ status: "processing" })
@@ -303,42 +242,41 @@ app.post("/process", async (req, res) => {
     const companyName = (run.companies as any)?.name || "Nexis Tenant";
     const year = run.period_year;
     const month = run.period_month;
-    const runType = run.status === "draft" ? "monthly" : "monthly"; // default, check if we want THR later
-    // payroll_runs has no run_type column — the run's type is carried in
-    // config_snapshot (apps/web/lib/payroll.ts writes it at draft creation),
-    // narrowed here against the frozen PayrollConfigSnapshot shape rather
-    // than trusted blind (config_snapshot is untyped jsonb).
     const configSnapshot = asPayrollConfigSnapshot(run.config_snapshot);
-    const isThr = configSnapshot?.runType === "thr" || run.total_bpjs_employee === 0 && run.total_pph21 === 0 && run.total_gross > 0; // fallback check
-    const inferredRunType = isThr ? "thr" : "monthly";
+    const inferredRunType = inferRunType(configSnapshot, run);
 
     console.log(`[Worker] Processing ${inferredRunType} payroll run for ${companyName} (${month}/${year})`);
 
-    const startDateStr = `${year}-${String(month).padStart(2, "0")}-01`;
-    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    const endDateStr = `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+    const startDateStr = periodStart(year, month);
+    const endDateStr = periodEnd(year, month);
 
-    // 2. Fetch all dependent database tables
+    // Load all dependent tables AND verify zero PostgREST errors so transient
+    // DB failures never silently complete a run with Rp 0.
     const [
-      { data: settings },
-      { data: employees },
-      { data: comps },
-      { data: taxes },
-      { data: overtimeEntries },
-      { data: holidays },
-      { data: bpjsRows },
-      { data: terRows },
-      { data: ptkpRows },
-      { data: bracketRows },
-      { data: approvedClaims },
-      { data: dueInstallments },
-      { data: currencies },
-      { data: exchangeRates },
-      { data: attendanceRecords },
-      { data: manualDaysRows },
+      settingsRes,
+      employeesRes,
+      compsRes,
+      taxesRes,
+      overtimeRes,
+      holidaysRes,
+      bpjsRes,
+      terRes,
+      ptkpRes,
+      bracketsRes,
+      claimsRes,
+      loansRes,
+      currenciesRes,
+      fxRes,
+      attendanceRes,
+      manualDaysRes,
+      earnTypesRes,
+      earnGroupItemsRes,
+      earnGroupAssignRes,
+      empEarningsRes,
+      manualDeductRes,
     ] = await Promise.all([
       supabase.from("company_settings").select("*").eq("company_id", run.company_id).maybeSingle(),
-      supabase.from("employees").select("*").eq("company_id", run.company_id).eq("status", "active"),
+      supabase.from("employees").select("*").eq("company_id", run.company_id).eq("status", "active").order("full_name", { ascending: true }),
       supabase.from("compensation").select("*").eq("company_id", run.company_id),
       supabase.from("tax_profile").select("*").eq("company_id", run.company_id),
       supabase.from("overtime_entries").select("*").eq("company_id", run.company_id).eq("is_approved", true).gte("date", startDateStr).lte("date", endDateStr),
@@ -353,29 +291,58 @@ app.post("/process", async (req, res) => {
       supabase.from("exchange_rates").select("*"),
       supabase.from("attendance_records").select("employee_id, event_at").eq("company_id", run.company_id).gte("event_at", `${startDateStr}T00:00:00Z`).lte("event_at", `${endDateStr}T23:59:59Z`),
       supabase.from("payroll_run_manual_days").select("employee_id, days_worked").eq("payroll_run_id", runId),
+      supabase.from("custom_earning_types").select("id, name, calc, amount, rate_bps, base, taxable, active").eq("company_id", run.company_id),
+      supabase.from("earning_group_items").select("group_id, custom_type_id").eq("company_id", run.company_id),
+      supabase.from("employee_earning_group").select("employee_id, group_id").eq("company_id", run.company_id),
+      supabase.from("employee_earning").select("employee_id, custom_type_id, amount_override, enabled").eq("company_id", run.company_id),
+      supabase.from("employee_manual_deduction").select("employee_id, amount, date").eq("company_id", run.company_id).gte("date", startDateStr).lte("date", endDateStr),
     ]);
 
-    // Map claims by employee
+    assertNoDbErrors([
+      ["company_settings", settingsRes.error],
+      ["employees", employeesRes.error],
+      ["compensation", compsRes.error],
+      ["tax_profile", taxesRes.error],
+      ["overtime_entries", overtimeRes.error],
+      ["holidays", holidaysRes.error],
+      ["bpjs_config", bpjsRes.error],
+      ["ter_rates", terRes.error],
+      ["ptkp_rates", ptkpRes.error],
+      ["tax_brackets", bracketsRes.error],
+      ["reimbursement_claims", claimsRes.error],
+      ["loan_installments", loansRes.error],
+      ["currencies", currenciesRes.error],
+      ["exchange_rates", fxRes.error],
+      ["attendance_records", attendanceRes.error],
+      ["payroll_run_manual_days", manualDaysRes.error],
+      ["custom_earning_types", earnTypesRes.error],
+      ["earning_group_items", earnGroupItemsRes.error],
+      ["employee_earning_group", earnGroupAssignRes.error],
+      ["employee_earning", empEarningsRes.error],
+      ["employee_manual_deduction", manualDeductRes.error],
+    ]);
+
+    const settings = settingsRes.data;
+    const employees = employeesRes.data ?? [];
+
+    if (employees.length === 0) {
+      throw new Error(`No active employees found for company ${run.company_id}; refusing to complete an empty payroll run.`);
+    }
+
     const claimsByEmployee = new Map<string, { taxableAmount: number; nonTaxableAmount: number; claimIds: string[] }>();
-    for (const claim of approvedClaims || []) {
+    for (const claim of claimsRes.data || []) {
       const empId = claim.employee_id;
       const current = claimsByEmployee.get(empId) || { taxableAmount: 0, nonTaxableAmount: 0, claimIds: [] };
-      
       const isTaxable = (claim.claim_types as any)?.taxable ?? false;
       const amount = Number(claim.amount);
-      
-      if (isTaxable) {
-        current.taxableAmount += amount;
-      } else {
-        current.nonTaxableAmount += amount;
-      }
+      if (isTaxable) current.taxableAmount += amount;
+      else current.nonTaxableAmount += amount;
       current.claimIds.push(claim.id);
       claimsByEmployee.set(empId, current);
     }
 
-    // Map loan installments by employee
     const loansByEmployee = new Map<string, { amount: number; installmentIds: string[] }>();
-    for (const inst of dueInstallments || []) {
+    for (const inst of loansRes.data || []) {
       const empId = inst.employee_id;
       const current = loansByEmployee.get(empId) || { amount: 0, installmentIds: [] };
       current.amount += Number(inst.amount);
@@ -383,98 +350,70 @@ app.post("/process", async (req, res) => {
       loansByEmployee.set(empId, current);
     }
 
-    // Map attendance by employee (unique calendar dates in Asia/Jakarta)
+    const manualDeductByEmployee = new Map<string, number>();
+    for (const row of manualDeductRes.data || []) {
+      manualDeductByEmployee.set(
+        row.employee_id,
+        (manualDeductByEmployee.get(row.employee_id) ?? 0) + Number(row.amount),
+      );
+    }
+
     const attendanceByEmployee = new Map<string, Set<string>>();
-    for (const record of attendanceRecords || []) {
-      const empId = record.employee_id;
-      if (empId && record.event_at) {
+    for (const record of attendanceRes.data || []) {
+      if (record.employee_id && record.event_at) {
         const dateStr = getJakartaDate(record.event_at);
-        const dates = attendanceByEmployee.get(empId) || new Set<string>();
+        const dates = attendanceByEmployee.get(record.employee_id) || new Set<string>();
         dates.add(dateStr);
-        attendanceByEmployee.set(empId, dates);
+        attendanceByEmployee.set(record.employee_id, dates);
       }
     }
 
-    // Map manual days by employee (from payroll_run_manual_days, seeded at draft creation).
     const manualDaysByEmployee = new Map<string, number>();
-    for (const row of manualDaysRows || []) {
+    for (const row of manualDaysRes.data || []) {
       if (row.employee_id != null) {
         manualDaysByEmployee.set(row.employee_id, Number(row.days_worked));
       }
     }
 
-    if (!employees || employees.length === 0) {
-      console.warn(`[Worker] No active employees found for company ${run.company_id}. Completing run with 0 items.`);
-      await supabase
-        .from("payroll_runs")
-        .update({
-          status: "completed",
-          total_gross: 0,
-          total_net: 0,
-          total_pph21: 0,
-          total_bpjs_employee: 0,
-          total_bpjs_employer: 0,
-          completed_at: new Date().toISOString(),
-        })
-        .eq("id", runId);
-      return res.status(200).json({ success: true, message: "Run completed with 0 employees." });
-    }
+    const config = resolveWorkerPayrollConfig(
+      configSnapshot,
+      bpjsRes.data || [],
+      terRes.data || [],
+      startDateStr,
+    );
+    const annualConfig =
+      month === 12 && inferredRunType !== "thr"
+        ? resolveAnnualConfig(ptkpRes.data || [], bracketsRes.data || [], startDateStr)
+        : undefined;
+    const holidayDates = new Set((holidaysRes.data || []).map((h) => h.date));
 
-    // Map helpers
-    const activeBpjs = effectiveOn(bpjsRows || [], startDateStr);
-    const activeTer = effectiveOn(terRows || [], startDateStr);
-    const activePtkp = effectiveOn(ptkpRows || [], startDateStr);
-    const activeBrackets = effectiveOn(bracketRows || [], startDateStr);
-
-    const config = buildPayrollConfig(activeBpjs, activeTer);
-    const annualConfig = buildAnnualTaxConfig(activePtkp, activeBrackets);
-    const holidayDates = new Set(holidays?.map((h) => h.date) || []);
-
-    const compByEmployee = new Map<string, any>();
-    const compsByEmpId = new Map<string, any[]>();
-    for (const comp of comps || []) {
+    const compsByEmpId = new Map<string, WorkerCompRow[]>();
+    for (const comp of compsRes.data || []) {
       const list = compsByEmpId.get(comp.employee_id) || [];
-      list.push(comp);
+      list.push(comp as WorkerCompRow);
       compsByEmpId.set(comp.employee_id, list);
     }
 
-    for (const [empId, empComps] of compsByEmpId.entries()) {
-      let bestComp = null;
-      for (const comp of empComps) {
-        if (comp.effective_from <= endDateStr) {
-          if (!bestComp || comp.effective_from > bestComp.effective_from) {
-            bestComp = comp;
-          }
-        }
-      }
-      // Fallback: use earliest compensation if none are active before endDateStr
-      if (!bestComp && empComps.length > 0) {
-        for (const comp of empComps) {
-          if (!bestComp || comp.effective_from < bestComp.effective_from) {
-            bestComp = comp;
-          }
-        }
-      }
-      if (bestComp) {
-        compByEmployee.set(empId, bestComp);
-      }
+    const taxByEmployee = new Map((taxesRes.data || []).map((t) => [t.employee_id, t] as const));
+    const otByEmployee = new Map<string, { date: string; durationMinutes: number }[]>();
+    for (const o of overtimeRes.data || []) {
+      const list = otByEmployee.get(o.employee_id) || [];
+      list.push({ date: o.date, durationMinutes: Number(o.duration_minutes) });
+      otByEmployee.set(o.employee_id, list);
     }
 
-    const taxByEmployee = new Map<string, any>();
-    for (const tax of taxes || []) {
-      taxByEmployee.set(tax.employee_id, tax);
-    }
+    const bulkEarnings = buildWorkerBulkEarnings({
+      types: (earnTypesRes.data || []) as WorkerCustomEarningType[],
+      groupItems: earnGroupItemsRes.data || [],
+      assignments: earnGroupAssignRes.data || [],
+      manualRows: empEarningsRes.data || [],
+    });
 
     const workweekDays = settings?.workweek_days ?? 5;
-    const rawRisk = settings?.jkk_risk_class ?? "low";
-    const jkkRiskClass: JkkRiskClass = ["very_low", "low", "medium", "high", "very_high"].includes(rawRisk)
-      ? (rawRisk as JkkRiskClass)
-      : "low";
 
-    // December reconciliation YTD loading
     const ytdMap = new Map<string, { annualGross: number; annualPensionJht: number; ytdPph21Withheld: number }>();
     if (month === 12 && inferredRunType !== "thr") {
-      const { data: ytdItems } = await supabase
+      const { data: ytdItems, error: ytdErr } = await supabase
         .from("payroll_items")
         .select(`
           employee_id,
@@ -492,6 +431,7 @@ app.post("/process", async (req, res) => {
         .eq("payroll_runs.period_year", year)
         .lte("payroll_runs.period_month", 11)
         .in("payroll_runs.status", ["completed", "paid"]);
+      if (ytdErr) throw new Error(`Failed loading December YTD items: ${ytdErr.message}`);
 
       for (const item of ytdItems || []) {
         const empId = item.employee_id;
@@ -504,203 +444,55 @@ app.post("/process", async (req, res) => {
       }
     }
 
-    // 3. Clear existing payroll items / payslips for this run (safety override)
-    await supabase.from("payroll_items").delete().eq("payroll_run_id", runId);
+    const { error: clearErr } = await supabase.from("payroll_items").delete().eq("payroll_run_id", runId);
+    if (clearErr) throw new Error(`Failed clearing prior payroll_items: ${clearErr.message}`);
 
-    const processedResults = [];
-    // Per-employee failures are isolated (below) so one bad row can't abort the
-    // whole run. Collected here to report at the end without losing the rest.
-    const itemFailures: string[] = [];
+    const processedResults: {
+      gross: number;
+      netPay: number;
+      pph21: number;
+      bpjsEmployee: number;
+      bpjsEmployer: number;
+    }[] = [];
     const payslipFailures: string[] = [];
 
-    // 4. Iterate and compute each employee
     for (const emp of employees) {
-     try {
-      const comp = compByEmployee.get(emp.id);
-      const tax = taxByEmployee.get(emp.id);
-
-      if (!comp) {
-        console.warn(`[Worker] Employee ${emp.full_name} lacks compensation. Skipping.`);
-        continue;
-      }
-
-      const empCurrency = comp.currency || "IDR";
-      const baseSalary = convertToIdr(Number(comp.base_salary), empCurrency, currencies || [], exchangeRates || [], startDateStr, configSnapshot);
-      const rawAllowances = sumFixedAllowances(comp.fixed_allowances);
-      const allowances = convertToIdr(rawAllowances, empCurrency, currencies || [], exchangeRates || [], startDateStr, configSnapshot);
-      const ptkpStatus: PtkpStatus = (tax?.ptkp_status as PtkpStatus) || "TK/0";
-      const hasNpwp = tax?.has_npwp ?? false;
-
-      let itemResult: any;
-
       const empClaims = claimsByEmployee.get(emp.id) || { taxableAmount: 0, nonTaxableAmount: 0, claimIds: [] };
       const empLoans = loansByEmployee.get(emp.id) || { amount: 0, installmentIds: [] };
+      const tax = taxByEmployee.get(emp.id);
 
-      if (inferredRunType === "thr") {
-        const months = monthsOfService(emp.join_date, year, month);
-        const thrAmount = Number(computeThr(baseSalary, months));
+      const itemResult = computeWorkerEmployeeItem({
+        employee: emp,
+        empComps: compsByEmpId.get(emp.id) || [],
+        tax,
+        year,
+        month,
+        runType: inferredRunType,
+        jkkRiskClassRaw: settings?.jkk_risk_class,
+        workweekDays,
+        companyWorkDaysRaw: settings?.work_days,
+        config,
+        annualConfig,
+        ytd: ytdMap.get(emp.id),
+        overtimeEntries: otByEmployee.get(emp.id) || [],
+        holidayDates,
+        attendedDatesCount: attendanceByEmployee.get(emp.id)?.size ?? 0,
+        manualDaysWorked: manualDaysByEmployee.get(emp.id),
+        bulkEarnings,
+        claims: { taxableAmount: empClaims.taxableAmount, nonTaxableAmount: empClaims.nonTaxableAmount },
+        loanDeduction: empLoans.amount,
+        manualDeduction: manualDeductByEmployee.get(emp.id) ?? 0,
+        currencies: currenciesRes.data || [],
+        exchangeRates: fxRes.data || [],
+      });
 
-        itemResult = {
-          gross: thrAmount,
-          bpjsKesEmployee: 0,
-          bpjsKesEmployer: 0,
-          jhtEmployee: 0,
-          jhtEmployer: 0,
-          jpEmployee: 0,
-          jpEmployer: 0,
-          jkkEmployer: 0,
-          jkmEmployer: 0,
-          pph21: 0,
-          terRateBps: 0,
-          netPay: thrAmount,
-          baseSalary,
-          allowances: 0,
-          overtimePay: 0,
-          variableEarnings: 0,
-          reimbursementNonTaxable: 0,
-          loanDeduction: 0,
-          terCategory: null,
-          monthsWorked: months,
-        };
-      } else {
-        // Compute Overtime pay using the shared engine helper to prevent calculation drift
-        const empOt = (overtimeEntries || [])
-          .filter((o) => o.employee_id === emp.id)
-          .map((o) => ({
-            date: o.date,
-            durationMinutes: Number(o.duration_minutes),
-          }));
-
-        const overtimePay = computeOvertimePayFromEntries({
-          entries: empOt,
-          monthlyWage: baseSalary,
-          holidayDates,
-          workweekDays,
-        });
-
-        let baseSalaryInput = baseSalary;
-        let daysWorked: number | null = null;
-
-        if (comp.pay_frequency === "daily" || comp.pay_frequency === "mixed") {
-          const calcMode: string = comp.daily_calc_mode ?? "manual";
-
-          if (calcMode === "manual") {
-            // Frozen at draft time via set_run_manual_days RPC; 0 if row missing
-            // (employee added after draft creation — preview and worker both treat as 0).
-            daysWorked = manualDaysByEmployee.get(emp.id) ?? 0;
-          } else {
-            // attendance mode: count unique Jakarta calendar dates.
-            // NOTE: expectedWorkdaysInMonth cap not available in this service
-            // (helper lives in apps/web/lib/work-schedule — cross-lane dependency).
-            // For now, raw attendance count is used; preview may cap and diverge.
-            // TODO(db): promote expectedWorkdaysInMonth to @nexis/payroll to unify.
-            daysWorked = attendanceByEmployee.get(emp.id)?.size ?? 0;
-          }
-
-          // Resolve daily rate: use comp.daily_rate if set, otherwise fall back to
-          // comp.base_salary (legacy daily employees that pre-date the daily_rate column).
-          const rawDailyRateMinor = Number(comp.daily_rate) > 0
-            ? Number(comp.daily_rate)
-            : Number(comp.base_salary);
-          const dailyRateIdr = convertToIdr(
-            rawDailyRateMinor, empCurrency, currencies || [], exchangeRates || [], startDateStr, configSnapshot,
-          );
-
-          if (comp.pay_frequency === "daily") {
-            // Earned base = daily rate * days (no monthly component).
-            baseSalaryInput = dailyRateIdr * daysWorked;
-          } else {
-            // mixed: fixed monthly component + daily rate * days worked this month.
-            baseSalaryInput = baseSalary + dailyRateIdr * daysWorked;
-          }
-        }
-
-        const input: EmployeePayrollInput = {
-          baseSalary: baseSalaryInput,
-          fixedAllowances: allowances,
-          overtimePay,
-          variableEarnings: empClaims.taxableAmount,
-          ptkpStatus,
-          hasNpwp,
-          jkkRiskClass,
-          bpjsKesEnrolled: comp.bpjs_kes_enrolled,
-          jhtEnrolled: comp.jht_enrolled,
-          jpEnrolled: comp.jp_enrolled,
-        };
-
-        const result = computeMonthlyPayroll(input, config);
-
-        // Add non-taxable claims directly to net pay
-        result.netPay += empClaims.nonTaxableAmount;
-
-        const loanDeduction = empLoans.amount;
-        result.netPay = Math.max(0, result.netPay - loanDeduction);
-
-        // December progressive reconciliation override
-        if (month === 12) {
-          const ytd = ytdMap.get(emp.id) || { annualGross: 0, annualPensionJht: 0, ytdPph21Withheld: 0 };
-          const annualGross = ytd.annualGross + result.gross;
-          const annualPensionJht = ytd.annualPensionJht + result.jhtEmployee + result.jpEmployee;
-
-          const decRecon = computeDecemberReconciliation(
-            {
-              annualGross,
-              ptkpStatus,
-              hasNpwp,
-              annualPensionJhtEmployee: annualPensionJht,
-              ytdPph21Withheld: ytd.ytdPph21Withheld,
-            },
-            annualConfig
-          );
-
-          result.pph21 = Math.max(0, decRecon.decemberWithholding);
-          const deductions = result.bpjsKesEmployee + result.jhtEmployee + result.jpEmployee + result.pph21;
-          result.netPay = Math.max(0, result.gross - deductions) + empClaims.nonTaxableAmount - loanDeduction;
-          result.netPay = Math.max(0, result.netPay);
-        }
-
-        itemResult = {
-          ...result,
-          baseSalary: baseSalaryInput,
-          allowances,
-          overtimePay,
-          variableEarnings: empClaims.taxableAmount,
-          reimbursementNonTaxable: empClaims.nonTaxableAmount,
-          loanDeduction,
-          terCategory: ptkpCategory(ptkpStatus),
-          daysWorked,
-        };
-      }
-
-      // Convert result net_pay back to pay currency for payslip / breakdown info
-      const payCurrencyNetPay = convertFromIdr(itemResult.netPay, empCurrency, currencies || [], exchangeRates || [], startDateStr, configSnapshot);
-      
-      let activeRate = 1;
-      if (empCurrency !== "IDR") {
-        const activeRates = (exchangeRates || [])
-          .filter(r => r.quote === empCurrency && r.base === "IDR" && r.effective_from <= startDateStr)
-          .sort((a, b) => b.effective_from.localeCompare(a.effective_from));
-        const exRate = activeRates[0];
-        activeRate = exRate ? Number(exRate.rate) : 1;
-      }
-
-      itemResult = {
-        ...itemResult,
-        payCurrency: empCurrency,
-        payCurrencyExchangeRate: activeRate,
-        payCurrencyBaseSalary: Number(comp.base_salary),
-        payCurrencyAllowances: rawAllowances,
-        payCurrencyNetPay: payCurrencyNetPay,
-      };
-
-      // 5. Insert payroll item row
       const { data: item, error: itemErr } = await supabase
         .from("payroll_items")
         .insert({
           company_id: run.company_id,
           payroll_run_id: runId,
           employee_id: emp.id,
-          currency: empCurrency,
+          currency: itemResult.payCurrency,
           gross_pay: itemResult.gross,
           base_salary: itemResult.baseSalary,
           allowances: itemResult.allowances,
@@ -717,9 +509,9 @@ app.post("/process", async (req, res) => {
           ter_category: itemResult.terCategory,
           ter_rate_bps: itemResult.terRateBps,
           net_pay: itemResult.netPay,
-          loan_deduction: itemResult.loanDeduction || 0,
+          loan_deduction: itemResult.loanDeduction,
           days_worked: itemResult.daysWorked,
-          breakdown: itemResult,
+          breakdown: itemResult as unknown as Database["public"]["Tables"]["payroll_items"]["Insert"]["breakdown"],
         })
         .select("id")
         .single();
@@ -728,109 +520,94 @@ app.post("/process", async (req, res) => {
         throw new Error(`Failed to write payroll_item for ${emp.full_name}: ${itemErr?.message}`);
       }
 
-      // The financial item is the source of truth — count it toward the run
-      // totals now, so a best-effort payslip-PDF failure below never drops an
-      // employee from the payroll or its summary.
       processedResults.push({
         gross: itemResult.gross,
         netPay: itemResult.netPay,
         pph21: itemResult.pph21,
         bpjsEmployee: itemResult.bpjsKesEmployee + itemResult.jhtEmployee + itemResult.jpEmployee,
-        bpjsEmployer: itemResult.bpjsKesEmployer + itemResult.jhtEmployer + itemResult.jpEmployer + itemResult.jkkEmployer + itemResult.jkmEmployer,
+        bpjsEmployer:
+          itemResult.bpjsKesEmployer +
+          itemResult.jhtEmployer +
+          itemResult.jpEmployer +
+          itemResult.jkkEmployer +
+          itemResult.jkmEmployer,
       });
 
-      // 6. Generate + store the Payslip PDF (best-effort). The PDF is regenerable
-      // from the item, so a PDF/storage failure must not fail the employee's pay
-      // or the run — log it and move on; it can be re-created on a re-run.
-     try {
-      const pdfData = {
-        companyName,
-        employeeName: emp.full_name,
-        period: `${month}/${year}`,
-        ptkpStatus,
-        hasNpwp,
-        npwp: tax?.npwp || "",
-        runType: inferredRunType,
-        monthsWorked: itemResult.monthsWorked || 0,
-        daysWorked: itemResult.daysWorked,
-        baseSalary: itemResult.baseSalary,
-        allowances: itemResult.allowances,
-        overtimePay: itemResult.overtimePay,
-        reimbursementTaxable: itemResult.variableEarnings || 0,
-        reimbursementNonTaxable: itemResult.reimbursementNonTaxable || 0,
-        grossPay: itemResult.gross,
-        bpjsKesEmployee: itemResult.bpjsKesEmployee,
-        jhtEmployee: itemResult.jhtEmployee,
-        jpEmployee: itemResult.jpEmployee,
-        pph21: itemResult.pph21,
-        loanDeduction: itemResult.loanDeduction || 0,
-        totalDeductions: itemResult.bpjsKesEmployee + itemResult.jhtEmployee + itemResult.jpEmployee + itemResult.pph21 + (itemResult.loanDeduction || 0),
-        netPay: itemResult.netPay,
-        bpjsKesEmployer: itemResult.bpjsKesEmployer,
-        jhtEmployer: itemResult.jhtEmployer,
-        jpEmployer: itemResult.jpEmployer,
-        jkkEmployer: itemResult.jkkEmployer,
-        jkmEmployer: itemResult.jkmEmployer,
-        payCurrency: itemResult.payCurrency,
-        payCurrencyExchangeRate: itemResult.payCurrencyExchangeRate,
-        payCurrencyBaseSalary: itemResult.payCurrencyBaseSalary,
-        payCurrencyAllowances: itemResult.payCurrencyAllowances,
-        payCurrencyNetPay: itemResult.payCurrencyNetPay,
-      };
+      // Payslip PDF generation remains best-effort (regenerable from payroll_items).
+      try {
+        const pdfData = {
+          companyName,
+          employeeName: emp.full_name,
+          period: `${month}/${year}`,
+          ptkpStatus: tax?.ptkp_status ?? "TK/0",
+          hasNpwp: tax?.has_npwp ?? false,
+          npwp: tax?.npwp || "",
+          runType: inferredRunType,
+          monthsWorked: itemResult.monthsWorked || 0,
+          daysWorked: itemResult.daysWorked,
+          proration: itemResult.proration,
+          baseSalary: itemResult.baseSalary,
+          allowances: itemResult.allowances,
+          overtimePay: itemResult.overtimePay,
+          reimbursementTaxable: itemResult.variableEarnings || 0,
+          reimbursementNonTaxable: itemResult.reimbursementNonTaxable || 0,
+          nonTaxableEarnings: itemResult.nonTaxableEarnings || 0,
+          grossPay: itemResult.gross,
+          bpjsKesEmployee: itemResult.bpjsKesEmployee,
+          jhtEmployee: itemResult.jhtEmployee,
+          jpEmployee: itemResult.jpEmployee,
+          pph21: itemResult.pph21,
+          loanDeduction: itemResult.loanDeduction || 0,
+          manualDeduction: itemResult.manualDeduction || 0,
+          totalDeductions:
+            itemResult.bpjsKesEmployee +
+            itemResult.jhtEmployee +
+            itemResult.jpEmployee +
+            itemResult.pph21 +
+            (itemResult.loanDeduction || 0) +
+            (itemResult.manualDeduction || 0),
+          netPay: itemResult.netPay,
+          bpjsKesEmployer: itemResult.bpjsKesEmployer,
+          jhtEmployer: itemResult.jhtEmployer,
+          jpEmployer: itemResult.jpEmployer,
+          jkkEmployer: itemResult.jkkEmployer,
+          jkmEmployer: itemResult.jkmEmployer,
+          payCurrency: itemResult.payCurrency,
+          payCurrencyExchangeRate: itemResult.payCurrencyExchangeRate,
+          payCurrencyBaseSalary: itemResult.payCurrencyBaseSalary,
+          payCurrencyAllowances: itemResult.payCurrencyAllowances,
+          payCurrencyNetPay: itemResult.payCurrencyNetPay,
+        };
 
-      const pdfBuffer = await generatePayslipPdfBuffer(pdfData);
+        const pdfBuffer = await generatePayslipPdfBuffer(pdfData);
+        const pdfPath = `${run.company_id}/${emp.id}/${runId}_${item.id}.pdf`;
+        const { error: uploadError } = await supabase.storage
+          .from("payslips")
+          .upload(pdfPath, pdfBuffer, { contentType: "application/pdf", upsert: true });
 
-      // Upload PDF to Supabase Storage
-      const pdfPath = `${run.company_id}/${emp.id}/${runId}_${item.id}.pdf`;
-      const { error: uploadError } = await supabase.storage
-        .from("payslips")
-        .upload(pdfPath, pdfBuffer, {
-          contentType: "application/pdf",
-          upsert: true,
-        });
+        if (uploadError) {
+          throw new Error(`Storage upload failed for ${emp.full_name}: ${uploadError.message}`);
+        }
 
-      if (uploadError) {
-        throw new Error(`Failed to upload payslip PDF to storage for ${emp.full_name}: ${uploadError.message}`);
-      }
-
-      // 7. Insert payslip row
-      const { error: slipErr } = await supabase
-        .from("payslips")
-        .insert({
+        const { error: slipErr } = await supabase.from("payslips").insert({
           company_id: run.company_id,
           payroll_item_id: item.id,
           employee_id: emp.id,
           pdf_path: pdfPath,
         });
 
-      if (slipErr) {
-        throw new Error(`Failed to create payslip record for ${emp.full_name}: ${slipErr.message}`);
+        if (slipErr) {
+          throw new Error(`Payslip row insert failed for ${emp.full_name}: ${slipErr.message}`);
+        }
+      } catch (pdfErr) {
+        console.error(
+          `[Worker] Payslip PDF failed for ${emp.full_name} (item kept):`,
+          pdfErr instanceof Error ? pdfErr.message : pdfErr,
+        );
+        payslipFailures.push(emp.full_name);
       }
-     } catch (pdfErr) {
-       console.error(
-         `[Worker] Payslip PDF failed for ${emp.full_name} (item kept):`,
-         pdfErr instanceof Error ? pdfErr.message : pdfErr,
-       );
-       payslipFailures.push(emp.full_name);
-     }
-     } catch (empErr) {
-       // One employee's failure must not abort the whole run — record and skip.
-       console.error(
-         `[Worker] Skipping employee ${emp.full_name} after error:`,
-         empErr instanceof Error ? empErr.message : empErr,
-       );
-       itemFailures.push(emp.full_name);
-       continue;
-     }
     }
 
-    if (itemFailures.length > 0 || payslipFailures.length > 0) {
-      console.warn(
-        `[Worker] Run ${runId} completed with issues — item failures: [${itemFailures.join(", ") || "none"}], payslip failures: [${payslipFailures.join(", ") || "none"}]`,
-      );
-    }
-
-    // 8. Update run status and sum authoritatively
     const totalGross = processedResults.reduce((sum, r) => sum + r.gross, 0);
     const totalNet = processedResults.reduce((sum, r) => sum + r.netPay, 0);
     const totalPph21 = processedResults.reduce((sum, r) => sum + r.pph21, 0);
@@ -854,7 +631,6 @@ app.post("/process", async (req, res) => {
       throw new Error(`Failed to finalize payroll run totals: ${runUpdateError.message}`);
     }
 
-    // 9. Update claims processed in this run to status='paid' and set payroll_run_id
     const allProcessedClaimIds: string[] = [];
     for (const emp of employees) {
       const empClaims = claimsByEmployee.get(emp.id);
@@ -868,14 +644,11 @@ app.post("/process", async (req, res) => {
         .from("reimbursement_claims")
         .update({ status: "paid", payroll_run_id: runId })
         .in("id", allProcessedClaimIds);
-
       if (claimsUpdateError) {
-        throw new Error(`Failed to update processed reimbursement claims to paid: ${claimsUpdateError.message}`);
+        throw new Error(`Failed to update processed reimbursement claims: ${claimsUpdateError.message}`);
       }
-      console.log(`[Worker] Marked ${allProcessedClaimIds.length} reimbursement claims as paid for run ${runId}`);
     }
 
-    // 10. Update loan installments processed in this run to status='deducted', paid_at=now(), and set payroll_run_id
     const allProcessedInstallmentIds: string[] = [];
     for (const emp of employees) {
       const empLoans = loansByEmployee.get(emp.id);
@@ -889,36 +662,27 @@ app.post("/process", async (req, res) => {
         .from("loan_installments")
         .update({ status: "deducted", payroll_run_id: runId, paid_at: new Date().toISOString() })
         .in("id", allProcessedInstallmentIds);
-
       if (installmentsUpdateError) {
-        throw new Error(`Failed to update processed loan installments to deducted: ${installmentsUpdateError.message}`);
+        throw new Error(`Failed to update processed loan installments: ${installmentsUpdateError.message}`);
       }
-      console.log(`[Worker] Marked ${allProcessedInstallmentIds.length} loan installments as deducted for run ${runId}`);
     }
 
     console.log(`[Worker] Successfully completed run: ${runId}`);
     return res.status(200).json({
       success: true,
       message: "Payroll processed successfully.",
-      itemFailures,
+      itemFailures: [],
       payslipFailures,
     });
-
   } catch (error: any) {
     console.error(`[Worker] Error processing run ${runId}:`, error);
-
-    // Rollback run status to failed on uncaught errors
-    await supabase
-      .from("payroll_runs")
-      .update({ status: "failed" })
-      .eq("id", runId);
-
+    await supabase.from("payroll_runs").update({ status: "failed" }).eq("id", runId);
     return res.status(500).json({ error: error.message || "Unknown error occurred during processing." });
   }
 });
 
 /** Process Report Job Endpoint */
-app.post("/process-report", async (req, res) => {
+app.post("/process-report", requireWorkerAuth, async (req, res) => {
   const { jobId } = req.body;
   if (!jobId || typeof jobId !== "string") {
     return res.status(400).json({ error: "jobId parameter is required." });
@@ -927,7 +691,6 @@ app.post("/process-report", async (req, res) => {
   console.log(`[Worker] Received report process request for job: ${jobId}`);
 
   try {
-    // 1. Transition job to processing
     const { data: job, error: jobError } = await supabase
       .from("report_jobs")
       .update({ status: "processing" })
@@ -951,7 +714,6 @@ app.post("/process-report", async (req, res) => {
       throw new Error("Missing required parameter: payrollRunId");
     }
 
-    // 2. Fetch company and run details
     const [
       { data: company, error: companyErr },
       { data: run, error: runErr },
@@ -966,24 +728,21 @@ app.post("/process-report", async (req, res) => {
     if (runErr) throw runErr;
     if (itemsErr) throw itemsErr;
 
-    if (!run) {
-      throw new Error(`Payroll run ${payrollRunId} not found.`);
-    }
-    if (!items || items.length === 0) {
-      throw new Error(`No payroll items found for run ${payrollRunId}.`);
-    }
+    if (!run) throw new Error(`Payroll run ${payrollRunId} not found.`);
+    if (!items || items.length === 0) throw new Error(`No payroll items found for run ${payrollRunId}.`);
 
     const companyName = company?.name || "Nexis Tenant";
     const runPeriod = `${run.period_month}/${run.period_year}`;
-    
-    // Create new workbook
+
     const wb = XLSX.utils.book_new();
     let sheetName = "Report";
     let wsData: any[][] = [];
 
+    const resolveTax = (emp: any) =>
+      (Array.isArray(emp?.tax_profile) ? emp.tax_profile[0] : emp?.tax_profile) || {};
+
     if (reportType === "payroll_summary") {
       sheetName = "Payroll Summary";
-      // Header Info
       wsData = [
         ["PAYROLL SUMMARY REPORT"],
         [`Company: ${companyName}`],
@@ -999,20 +758,21 @@ app.post("/process-report", async (req, res) => {
           "Allowances",
           "Overtime Pay",
           "Taxable Reimbursement",
-          "Non-Taxable Reimbursement",
+          "Non-Taxable Additions",
           "Gross Pay",
           "BPJS Kes Employee",
           "BPJS JHT Employee",
           "BPJS JP Employee",
           "PPh 21",
+          "Loan & Manual Deductions",
           "Total Deductions",
-          "Net Pay"
-        ]
+          "Net Pay",
+        ],
       ];
 
       let idx = 1;
-      let totalBase = 0, totalAllow = 0, totalOt = 0, totalTaxReim = 0, totalNonTaxReim = 0;
-      let totalGross = 0, totalBpjsKes = 0, totalJht = 0, totalJp = 0, totalPph = 0, totalDeduct = 0, totalNet = 0;
+      let totalBase = 0, totalAllow = 0, totalOt = 0, totalTaxReim = 0, totalNonTaxAdd = 0;
+      let totalGross = 0, totalBpjsKes = 0, totalJht = 0, totalJp = 0, totalPph = 0, totalOtherDed = 0, totalDeduct = 0, totalNet = 0;
 
       for (const item of items) {
         const emp = (item.employees as any) || {};
@@ -1021,25 +781,27 @@ app.post("/process-report", async (req, res) => {
         const allow = Number(item.allowances);
         const ot = Number(item.overtime_pay);
         const taxReim = Number(breakdown.variableEarnings || 0);
-        const nonTaxReim = Number(breakdown.reimbursementNonTaxable || 0);
+        const nonTaxAdd = Number(breakdown.reimbursementNonTaxable || 0) + Number(breakdown.nonTaxableEarnings || 0);
         const gross = Number(item.gross_pay);
         const bpjsKes = Number(item.bpjs_kes_employee);
         const jht = Number(item.jht_employee);
         const jp = Number(item.jp_employee);
         const pph = Number(item.pph21);
-        const deduct = bpjsKes + jht + jp + pph;
+        const otherDed = Number(item.loan_deduction || 0) + Number(breakdown.manualDeduction || 0);
+        const deduct = bpjsKes + jht + jp + pph + otherDed;
         const net = Number(item.net_pay);
 
         totalBase += base;
         totalAllow += allow;
         totalOt += ot;
         totalTaxReim += taxReim;
-        totalNonTaxReim += nonTaxReim;
+        totalNonTaxAdd += nonTaxAdd;
         totalGross += gross;
         totalBpjsKes += bpjsKes;
         totalJht += jht;
         totalJp += jp;
         totalPph += pph;
+        totalOtherDed += otherDed;
         totalDeduct += deduct;
         totalNet += net;
 
@@ -1053,18 +815,18 @@ app.post("/process-report", async (req, res) => {
           allow,
           ot,
           taxReim,
-          nonTaxReim,
+          nonTaxAdd,
           gross,
           bpjsKes,
           jht,
           jp,
           pph,
+          otherDed,
           deduct,
-          net
+          net,
         ]);
       }
 
-      // Add Totals row
       wsData.push([
         "TOTAL",
         "",
@@ -1075,16 +837,16 @@ app.post("/process-report", async (req, res) => {
         totalAllow,
         totalOt,
         totalTaxReim,
-        totalNonTaxReim,
+        totalNonTaxAdd,
         totalGross,
         totalBpjsKes,
         totalJht,
         totalJp,
         totalPph,
+        totalOtherDed,
         totalDeduct,
-        totalNet
+        totalNet,
       ]);
-
     } else if (reportType === "bpjs_contribution") {
       sheetName = "BPJS Contributions";
       wsData = [
@@ -1106,8 +868,8 @@ app.post("/process-report", async (req, res) => {
           "BPJS JKM Employer (0.3%)",
           "Total Employee Cost",
           "Total Employer Cost",
-          "Total Contribution"
-        ]
+          "Total Contribution",
+        ],
       ];
 
       let idx = 1;
@@ -1161,7 +923,7 @@ app.post("/process-report", async (req, res) => {
           jkmEr,
           costEe,
           costEr,
-          total
+          total,
         ]);
       }
 
@@ -1179,55 +941,41 @@ app.post("/process-report", async (req, res) => {
         totalJkmEr,
         totalCostEe,
         totalCostEr,
-        totalAll
+        totalAll,
       ]);
-
     } else if (reportType === "pph21_ebupot") {
       sheetName = "e-Bupot PPh 21";
-      // This template aligns with DJP e-Bupot 21/26 skema impor
       wsData = [
         ["Masa Pajak", "Tahun Pajak", "Pembetulan", "NPWP/NIK", "Nama", "Kode Objek Pajak", "Penghasilan Bruto", "PPh 21 Dipotong"],
       ];
 
       for (const item of items) {
         const emp = (item.employees as any) || {};
-        const tax = (emp.tax_profile as any) || {};
-        const idNumber = tax.npwp || tax.ktp || emp.employee_no || ""; // KTP/NIK interchangeable with NPWP (Coretax)
-        const gross = Number(item.gross_pay);
-        const pph21 = Number(item.pph21);
-
+        const tax = resolveTax(emp);
+        const idNumber = tax.npwp || tax.ktp || emp.employee_no || "";
         wsData.push([
           String(run.period_month).padStart(2, "0"),
           run.period_year,
           0,
           idNumber,
           emp.full_name || "",
-          "21-100-01", // Pegawai Tetap
-          gross,
-          pph21
+          "21-100-01",
+          Number(item.gross_pay),
+          Number(item.pph21),
         ]);
       }
-
     } else if (reportType === "bpjs_sipp") {
       sheetName = "SIPP Upload Upah";
-      // Official SIPP wage upload column template
       wsData = [
         ["NIK", "KPJ", "Nama Karyawan", "Upah"],
       ];
 
       for (const item of items) {
         const emp = (item.employees as any) || {};
-        const empTax = (emp.tax_profile as any) || {};
-        // NIK: prefer KTP (16-digit NIK), fall back to NPWP if KTP absent.
+        const empTax = resolveTax(emp);
         const nik = empTax.ktp || empTax.npwp || "";
         const wage = Number(item.base_salary) + Number(item.allowances);
-
-        wsData.push([
-          nik,
-          "", // KPJ is not explicitly stored
-          emp.full_name || "",
-          wage
-        ]);
+        wsData.push([nik, "", emp.full_name || "", wage]);
       }
     } else {
       throw new Error(`Unsupported report type: ${reportType}`);
@@ -1235,14 +983,9 @@ app.post("/process-report", async (req, res) => {
 
     const ws = XLSX.utils.aoa_to_sheet(wsData);
     XLSX.utils.book_append_sheet(wb, ws, sheetName);
-
-    // Write to Excel buffer
     const excelBuffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
-
-    // Upload path
     const outputPath = `${companyId}/reports/${jobId}_${reportType}.xlsx`;
 
-    // 3. Upload to reports private storage bucket
     const { error: uploadError } = await supabase.storage
       .from("reports")
       .upload(outputPath, excelBuffer, {
@@ -1250,11 +993,8 @@ app.post("/process-report", async (req, res) => {
         upsert: true,
       });
 
-    if (uploadError) {
-      throw new Error(`Storage upload failed: ${uploadError.message}`);
-    }
+    if (uploadError) throw new Error(`Storage upload failed: ${uploadError.message}`);
 
-    // 4. Update job to completed
     const { error: updateError } = await supabase
       .from("report_jobs")
       .update({
@@ -1264,17 +1004,12 @@ app.post("/process-report", async (req, res) => {
       })
       .eq("id", jobId);
 
-    if (updateError) {
-      throw new Error(`Failed to finalize report job status: ${updateError.message}`);
-    }
+    if (updateError) throw new Error(`Failed to finalize report job status: ${updateError.message}`);
 
     console.log(`[Worker] Successfully completed report job: ${jobId}`);
     return res.status(200).json({ success: true, message: "Report processed successfully." });
-
   } catch (error: any) {
     console.error(`[Worker] Error processing report job ${jobId}:`, error);
-
-    // Set job status to failed
     await supabase
       .from("report_jobs")
       .update({

@@ -50,8 +50,8 @@ file, the failure log, and git — never in a chat transcript.
 | 6 | **Week 3 dry run (by Jul 24)** — step-by-step in `dry-run-runbook.md`: `/approvals` → Jalankan agen → verify numbers → approve → resume → draft created; log every discrepancy vs manual calc + every halt into the failure log (E-7 now prorates rather than halts — verify its partial-month line; first entry already logged: the 2026-07-31 worker-500 at approve→process); check `audit.recorded` + `agent_cycles` gaps. **Surface is ready** (NEXT 1–4, 7 merged); this now needs Boss to drive | Boss + orchestrator |
 | 7 | **Week 4 live run (by Jul 31)**: July payroll executed via agent with owner approval; review failure log; scope Phase 2 from it | Boss + orchestrator |
 | 8 | ✔ (2026-10-31) **Un-pause the staging Supabase project** (`Nexis`, ap-southeast-1 — INACTIVE as of 2026-10-29). Nothing in rows 6–7 can run until it's back | **Boss** |
-| 9 | **Fix the payroll-worker 500** (failure log 2026-07-31). Code side ✔ — `claude/payroll-ux-fixes` ported in the Nexis Lite PR: retries 429/5xx cold starts and never shows Cloud Run's HTML page. Infra side open: read Cloud Run logs; if it's the `SUPABASE_SERVICE_ROLE_KEY` boot exit, set the secret and redeploy | **Boss** + db-engineer |
-| 10 | **Promote `dev` → `main`** once the Nexis Lite PR lands (dev carries ADR 0005, ADR 0006 proration, and the dry-run docs that `main` lacks) | **Boss** |
+| 9 | **Fix the payroll-worker 500** (failure log 2026-07-31). Code side ✔ — retries 429/5xx cold starts, enforces 1-Rp `@nexis/payroll` parity (configurable earnings + ADR 0006 mid-month proration + `configSnapshot`), `/healthz`, and `PAYROLL_WORKER_TOKEN` auth. Infra side open: read Cloud Run logs; set `SUPABASE_SERVICE_ROLE_KEY` + matching `PAYROLL_WORKER_TOKEN` and redeploy | **Boss** + db-engineer |
+| 10 | ✔ (PR #97) **Promote `dev` → `main`** — Nexis Lite + ADR 0005/0006 merged to `main` | **Boss** |
 | 12 | **Supabase Auth URL config** (2026-10-31, owner-reported: the sign-up confirmation landed on a bare home page). Dashboard → Authentication → URL Configuration: Site URL `https://nexishr.vercel.app`; Redirect URLs `https://nexishr.vercel.app/**` and `https://*-henry-onggo-s-projects.vercel.app/**`. The app now copes either way (stray `?code` / error params are forwarded to the callback, with clear sign-in/onboarding notices), but without the allow-list the `next` target is lost | **Boss** |
 | 11 | **Delete the merged branches** listed in the branch map (this session can only push its own branch) | **Boss** |
 
@@ -111,15 +111,14 @@ list — do not burn the week the log was meant to steer.
    approval-gated tool takes `{year,month}` or `{runId}`, so no payload
    carries money; `formatRupiah` stays a fallback for a future money field.
    (app-engineer, 2026-07-20)
-8. **WhatsApp/email approval digest** — the pivot's v0 alternative surface.
-   ✔ **ADR 0005 written** (2026-07-29): notify off-web via the existing
-   `send-notification` (email + WhatsApp, opt-in-aware) with a deep link to
-   the `/approvals` gate; the authenticated owner still decides (in-message
-   approve/magic-link deferred — it trades away the "authenticated owner
-   decides" property). **Implementation still gated on the failure log** —
-   ships only if the dry/live runs show the owner stalls waiting on the web
-   gate. Then: fire the notification at `createApprovalRequest`, honor
-   `?request=<id>` on `/approvals`. (orchestrator → then domain + app)
+8. ✔ **WhatsApp/email approval digest** — the pivot's v0 alternative surface
+   (**ADR 0005 Option A** implemented): `send-notification` handles DB-verified
+   `event: "approval_requested"` (email + opt-in WhatsApp + push) with deep link
+   `/approvals?request=<id>` (authenticated owner still decides on-web);
+   orchestrator fires `notifyApprovalRequested` best-effort on newly opened
+   approval requests (never double-notifies, never gates cycles, surfaces
+   `notificationGaps`), with a per-cycle opt-out checkbox under `/approvals`
+   "Opsi lanjutan". (orchestrator + domain + app)
 
 9. ◐ **Nexis Lite schema cut** (ADR 0007) — owner approved 2026-10-29.
    ✔ Migration `20261029120000_nexis_lite_schema_cut` (with a data-loss guard
@@ -159,24 +158,36 @@ could merge silently.
 3. ✔ **Regenerate `packages/types`** — produced by the CI database job on a
    real stack (CLI 2.104.0) and applied verbatim from its RCS patch; the
    drift check now guards it. (orchestrator, 2026-10-31)
-4. **App default theme → light** until dark passes an AA contrast audit (the
-   signed-in app has the same half-dark problem the landing page had). (app-engineer)
-5. **Authenticated Playwright in CI** against the database job's local stack
-   with a seeded owner, so happy paths stop skipping. (app-engineer + db-engineer)
-6. **Prompt-audit the orchestrator `SYSTEM_PROMPT` for Fable 5.1** and set
-   `effort` explicitly; compare on dry-run fixtures. (domain-engineer)
+4. ✔ **App default theme → light** (`nexis-mode` fallback → `light`, `data-density`
+   wiring fixed, `.dark` token set completed, and WCAG AA badge/alert/approvals
+   contrast audited across light & dark). (app-engineer)
+5. ✔ **Authenticated Playwright in CI** — `e2e` job boots local Supabase API
+   stack, seeds owner + linked employee + 3 ready monthly employees via
+   `scripts/seed-e2e.mjs`, and runs both admin and non-admin Playwright suites
+   end-to-end. (app-engineer + db-engineer)
+6. ✔ **Prompt-audit the orchestrator `SYSTEM_PROMPT` for Fable 5.1** — explicit
+   `output_config.effort`, fresh-vs-stateless-resume rules with payload binding,
+   `list_payroll_runs` read tool, Indonesian `formatProposalSummary`, and
+   `halted > awaiting_approval` precedence. (domain-engineer)
 7. **Archive pre-pivot docs** (`docs/0[0-4]*`, `stages/`, `handoff/`,
-   `DEVELOPMENT.md`) to `docs/archive/`. (orchestrator)
+   `DEVELOPMENT.md`) to `docs/archive/` — deferred pending owner sign-off since
+   moving `docs/00..04` updates links inside protected `AGENTS.md`. (orchestrator)
 8. **Process** — parallel workers run in separate worktrees; promote
    `dev` → `main` weekly. (orchestrator + Boss)
+9. ✔ **Pre-re-onboarding statutory & security audit (`20261128120000`)** —
+   repaired 3 PMK 168/2023 `ter_rates` `income_lower` typos + added monotonicity
+   constraints + `Sumatera Selatan` 2026 UMP; unified `payroll-worker` with
+   `@nexis/payroll`; fixed `createEmployee` `tax_profile` + `join_date` /
+   `effective_from` / `ktp` + `/settings` UMP region & JKK risk class; hardened
+   `billing-webhook` signatures, `send-notification` auth, and Next.js `14.2.35`.
 
 ## LATER — workflow N (each reuses the workflow-zero template)
 
 A workflow ships when it has: typed tools with structured halts, the
 approval gate, an ADR if it changes architecture, and a failure-log feed.
 
-- December reconciliation as an agent tool (new halt semantics; engine ready).
-- THR run via agent. BPJS submission-prep tool.
+- ✔ December reconciliation as an agent tool (strict `unfinalized_ytd_runs` / `missing_annual_tax_config` halts, 1-Rp parity with payroll-worker).
+- ✔ THR run via agent (`runType: "thr"`, strict `missing_join_date` halt, PP 36/2021 tenure proration, 1-Rp worker parity). BPJS submission-prep tool still open.
 - Second customer → multi-company orchestration, per-company scheduling
   (cron'd cycles proposing drafts automatically).
 - Un-freeze decisions: each frozen surface is revived only when a paying

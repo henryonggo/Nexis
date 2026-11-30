@@ -167,6 +167,7 @@ serve(async (req) => {
       .select(`
         id,
         base_salary,
+        allowances,
         gross_pay,
         pph21,
         employee_id,
@@ -176,6 +177,7 @@ serve(async (req) => {
           employee_no,
           tax_profile (
             npwp,
+            ktp,
             ptkp_status
           )
         )
@@ -190,6 +192,8 @@ serve(async (req) => {
     }
 
     let csvContent = "";
+    const resolveTax = (emp: any) =>
+      (Array.isArray(emp?.tax_profile) ? emp.tax_profile[0] : emp?.tax_profile) || {};
 
     if (kind === "ebupot") {
       const headersList = ["Masa Pajak", "Tahun Pajak", "Pembetulan", "NPWP/NIK", "Nama", "Kode Objek Pajak", "Penghasilan Bruto", "PPh 21 Dipotong"];
@@ -197,8 +201,8 @@ serve(async (req) => {
 
       for (const item of items) {
         const emp = (item.employees as any) || {};
-        const tax = (emp.tax_profile as any) || {};
-        const idNumber = tax.npwp || emp.employee_no || "";
+        const tax = resolveTax(emp);
+        const idNumber = tax.npwp || tax.ktp || emp.employee_no || "";
         const gross = Math.round(Number(item.gross_pay));
         const pph21 = Math.round(Number(item.pph21));
 
@@ -220,10 +224,10 @@ serve(async (req) => {
 
       for (const item of items) {
         const emp = (item.employees as any) || {};
-        const tax = (emp.tax_profile as any) || {};
-        const NIK = tax.npwp || ""; // Fallback or mock NIK using NPWP
-        const KPJ = ""; // Not explicitly stored in employee record
-        const wage = Math.round(Number(item.base_salary));
+        const tax = resolveTax(emp);
+        const NIK = tax.ktp || tax.npwp || "";
+        const KPJ = "";
+        const wage = Math.round(Number(item.base_salary) + Number((item as any).allowances || 0));
 
         const row = [
           NIK,

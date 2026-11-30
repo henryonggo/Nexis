@@ -37,7 +37,7 @@ test.describe("reports & billing — admin dashboards", () => {
   test("admin can open the billing page and see the current plan", async ({ page }) => {
     await page.goto("/billing");
     await expect(page.getByRole("heading", { name: "Tagihan & Paket" })).toBeVisible();
-    await expect(page.getByText("Paket saat ini")).toBeVisible();
+    await expect(page.getByText("Paket saat ini").first()).toBeVisible();
     await expect(page.getByText("Karyawan aktif")).toBeVisible();
   });
 });

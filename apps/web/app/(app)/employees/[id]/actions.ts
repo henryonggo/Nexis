@@ -12,6 +12,12 @@ import {
 } from "@/lib/deductions";
 import { normalizeWorkDays } from "@/lib/work-schedule";
 
+const isoDateOpt = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Tanggal tidak valid")
+  .optional()
+  .or(z.literal(""));
+
 const updateSchema = z.object({
   id: z.string().uuid(),
   fullName: z.string().min(2, "Nama minimal 2 karakter"),
@@ -19,6 +25,8 @@ const updateSchema = z.object({
   employeeNo: z.string().max(40).optional().or(z.literal("")),
   position: z.string().max(80).optional().or(z.literal("")),
   department: z.string().max(80).optional().or(z.literal("")),
+  joinDate: isoDateOpt,
+  effectiveFrom: isoDateOpt,
   status: z.enum(["active", "probation", "inactive", "terminated"]),
   employmentType: z.enum(["permanent", "contract", "intern", "daily"]),
   baseSalary: z.coerce.number().int().min(0).default(0),
@@ -26,8 +34,10 @@ const updateSchema = z.object({
   dailyRate: z.coerce.number().int().min(0).default(0),
   paymentMethod: z.enum(["cash", "bank"]).default("cash"),
   payFrequency: z.enum(["monthly", "daily", "mixed"]).default("monthly"),
+  dailyCalcMode: z.string().optional().or(z.literal("")),
   ptkpStatus: z.enum(["TK/0", "TK/1", "TK/2", "TK/3", "K/0", "K/1", "K/2", "K/3"]),
   npwp: z.string().max(30).optional().or(z.literal("")),
+  ktp: z.string().regex(/^\d{16}$/, "KTP harus 16 digit").optional().or(z.literal("")),
   managerId: z.string().uuid().optional().or(z.literal("")),
   phone: z.string().max(30).optional().or(z.literal("")),
   bankName: z.string().max(80).optional().or(z.literal("")),
@@ -59,6 +69,7 @@ export async function updateEmployee(_prev: EditState, formData: FormData): Prom
       employee_no: d.employeeNo || null,
       position: d.position || null,
       department: d.department || null,
+      join_date: d.joinDate || null,
       status: d.status,
       employment_type: d.employmentType,
       phone: d.phone || null,
@@ -84,15 +95,17 @@ export async function updateEmployee(_prev: EditState, formData: FormData): Prom
 
   const bankRow = {
     bank_name: d.bankName || null,
-    account_no: d.accountNo || null,
+    account_no: d.accountNo?.trim() || null,
     account_name: d.accountName || null,
   };
   if (bank) {
-    await supabase.from("bank_accounts").update(bankRow).eq("id", bank.id);
+    const { error: bankErr } = await supabase.from("bank_accounts").update(bankRow).eq("id", bank.id);
+    if (bankErr) return { error: bankErr.message };
   } else if (d.bankName || d.accountNo || d.accountName) {
-    await supabase
+    const { error: bankErr } = await supabase
       .from("bank_accounts")
       .insert({ ...bankRow, company_id: active.id, employee_id: d.id, is_primary: true });
+    if (bankErr) return { error: bankErr.message };
   }
 
   // Upsert compensation (latest base salary).
@@ -110,41 +123,49 @@ export async function updateEmployee(_prev: EditState, formData: FormData): Prom
     formData.get("customSchedule") === "on"
       ? normalizeWorkDays(formData.getAll("workDays").map((v) => Number(v)))
       : null;
-  // For pure daily pay, `base_salary` mirrors the daily rate so the existing
-  // worker (which reads daily-paid base_salary as the rate) keeps working until
-  // it reads `daily_rate` directly. Monthly & mixed keep base_salary = monthly.
   const baseSalary = d.payFrequency === "daily" ? d.dailyRate : d.baseSalary;
+  const dailyCalcModeValue = d.dailyCalcMode === "manual" ? "manual" : "attendance";
   const compPayload = {
     base_salary: baseSalary,
     daily_rate: d.dailyRate,
     work_days: workDaysOverride,
     payment_method: d.paymentMethod,
     pay_frequency: d.payFrequency,
+    ...(d.payFrequency !== "monthly" ? { daily_calc_mode: dailyCalcModeValue } : {}),
+    ...(d.effectiveFrom ? { effective_from: d.effectiveFrom } : {}),
   };
   if (comp) {
-    await supabase.from("compensation").update(compPayload).eq("id", comp.id);
+    const { error: compErr } = await supabase.from("compensation").update(compPayload).eq("id", comp.id);
+    if (compErr) return { error: compErr.message };
   } else {
-    await supabase.from("compensation").insert({
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+    const { error: compErr } = await supabase.from("compensation").insert({
       company_id: active.id,
       employee_id: d.id,
+      effective_from: d.effectiveFrom || d.joinDate || `${today.slice(0, 7)}-01`,
       ...compPayload,
     });
+    if (compErr) return { error: compErr.message };
   }
 
-  // Upsert tax profile.
-  await supabase.from("tax_profile").upsert(
+  // Upsert tax profile (preserving/updating KTP alongside PTKP and NPWP).
+  const { error: taxErr } = await supabase.from("tax_profile").upsert(
     {
       employee_id: d.id,
       company_id: active.id,
       ptkp_status: d.ptkpStatus,
       npwp: d.npwp || null,
+      ktp: d.ktp || null,
       has_npwp: Boolean(d.npwp),
     },
     { onConflict: "employee_id" },
   );
+  if (taxErr) return { error: taxErr.message };
 
   revalidatePath(`/employees/${d.id}`);
   revalidatePath("/employees");
+  revalidatePath("/dashboard");
+  revalidatePath("/payroll/new");
   return { success: "Perubahan disimpan." };
 }
 

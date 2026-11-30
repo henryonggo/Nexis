@@ -29,7 +29,7 @@ test.describe("members — invite happy path", () => {
     const email = `e2e-invite-${Date.now()}@example.com`;
 
     await page.goto("/members");
-    await expect(page.getByRole("heading", { name: "Anggota" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Anggota", exact: true })).toBeVisible();
 
     // Fill the invite form (role select defaults to employee; set explicitly).
     await page.locator("#email").fill(email);

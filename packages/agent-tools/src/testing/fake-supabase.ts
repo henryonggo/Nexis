@@ -46,13 +46,17 @@ class FakeQuery implements PromiseLike<FakeResult> {
     return this;
   }
 
-  gte(column: string, value: string): this {
-    this.filters.push((row) => String(row[column]) >= value);
+  gte(column: string, value: string | number): this {
+    this.filters.push((row) =>
+      typeof value === "number" ? Number(row[column]) >= value : String(row[column]) >= value,
+    );
     return this;
   }
 
-  lte(column: string, value: string): this {
-    this.filters.push((row) => String(row[column]) <= value);
+  lte(column: string, value: string | number): this {
+    this.filters.push((row) =>
+      typeof value === "number" ? Number(row[column]) <= value : String(row[column]) <= value,
+    );
     return this;
   }
 

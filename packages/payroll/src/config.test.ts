@@ -138,6 +138,25 @@ describe("toTerRateRows", () => {
   it("rejects an unknown category", () => {
     expect(() => toTerRateRows([{ category: "Z", income_lower: 0, rate_bps: 0 }])).toThrow(/category/);
   });
+
+  it("rejects duplicate minGross or non-monotonic rates in buildPayrollConfig", () => {
+    expect(() =>
+      buildPayrollConfig(BPJS_ROWS, [
+        ...TER_ROWS,
+        { category: "B", income_lower: 0, rate_bps: 2300 },
+      ]),
+    ).toThrow(/Duplicate TER minGross/);
+
+    expect(() =>
+      buildPayrollConfig(BPJS_ROWS, [
+        { category: "A", income_lower: 0, rate_bps: 0 },
+        { category: "A", income_lower: 45_400_001, rate_bps: 3000 },
+        { category: "A", income_lower: 47_800_001, rate_bps: 1800 },
+        { category: "B", income_lower: 0, rate_bps: 0 },
+        { category: "C", income_lower: 0, rate_bps: 0 },
+      ]),
+    ).toThrow(/Non-monotonic TER rate/);
+  });
 });
 
 describe("buildAnnualTaxConfig", () => {

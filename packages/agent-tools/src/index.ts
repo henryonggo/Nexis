@@ -55,12 +55,24 @@ export {
   markPayrollRunPaid,
   type RunTransitionOutput,
 } from "./tools/run-lifecycle";
-export { type ProrationOut, type StatutoryLine } from "./tools/statutory";
+export {
+  listPayrollRuns,
+  type ListPayrollRunsOutput,
+  type PayrollRunSummary,
+} from "./tools/list-payroll-runs";
+export {
+  type ProrationOut,
+  type ReconciliationOut,
+  type StatutoryLine,
+  type ThrOut,
+} from "./tools/statutory";
+export { type YtdTotals } from "./tools/load-inputs";
 
 import { fetchEmployeeRoster } from "./tools/fetch-employee-roster";
 import { computePph21ForEmployee } from "./tools/compute-pph21";
 import { computePayrollRun } from "./tools/compute-payroll-run";
 import { createDraftPayrollRun } from "./tools/create-draft-payroll-run";
+import { listPayrollRuns } from "./tools/list-payroll-runs";
 import {
   approvePayrollRun,
   cancelPayrollRun,
@@ -72,6 +84,7 @@ import type { ToolDefinition } from "./tool";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const AGENT_TOOLS: readonly ToolDefinition<any, any>[] = [
   fetchEmployeeRoster,
+  listPayrollRuns,
   computePph21ForEmployee,
   computePayrollRun,
   createDraftPayrollRun,

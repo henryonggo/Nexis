@@ -274,8 +274,9 @@ export function isRestDayOrHoliday(
 /**
  * Total approved-overtime rupiah for a period from raw entries. Single source of
  * truth shared by the run preview (apps/web) and the payroll worker (services)
- * so the draft and the processed run agree to the rupiah. Classifies each entry
- * by date, sums hours per bucket, then applies the statutory bands above.
+ * so the draft and the processed run agree to the rupiah. Statutory tiers
+ * (Kepmenaker 102/MEN/VI/2004 & PP 35/2021) apply per calendar day, so entries
+ * on the same date are summed first and priced per date.
  */
 export function computeOvertimePayFromEntries(args: {
   entries: OvertimeEntry[];
@@ -283,17 +284,20 @@ export function computeOvertimePayFromEntries(args: {
   holidayDates: Set<string>;
   workweekDays: number;
 }): Rupiah {
-  let weekdayHours = 0;
-  let restDayHours = 0;
+  const minutesByDate = new Map<string, number>();
   for (const e of args.entries) {
-    const hours = e.durationMinutes / 60;
-    if (isRestDayOrHoliday(e.date, args.holidayDates, args.workweekDays)) {
-      restDayHours += hours;
+    minutesByDate.set(e.date, (minutesByDate.get(e.date) ?? 0) + e.durationMinutes);
+  }
+  let total = 0;
+  for (const [date, minutes] of minutesByDate) {
+    const hours = minutes / 60;
+    if (isRestDayOrHoliday(date, args.holidayDates, args.workweekDays)) {
+      total = sum(total, overtimePayRestDay(hours, args.monthlyWage));
     } else {
-      weekdayHours += hours;
+      total = sum(total, overtimePayWeekday(hours, args.monthlyWage));
     }
   }
-  return computeOvertimePay({ monthlyWage: args.monthlyWage, weekdayHours, restDayHours });
+  return total;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -333,7 +337,8 @@ export interface TerRateRow {
 /**
  * Build a `terRateBps(status, gross)` lookup from reference-table rows. For each
  * category the applicable band is the one with the greatest `minGross ≤ gross`.
- * Throws if a category has no band covering the gross (misconfigured seed data).
+ * Throws on duplicate lower bounds, non-monotonic rates, or missing coverage so
+ * corrupted seed/reference rows fail loudly rather than mis-taxing employees.
  */
 export function buildTerLookup(
   rows: TerRateRow[],
@@ -341,7 +346,21 @@ export function buildTerLookup(
   const byCategory: Record<TerCategory, TerRateRow[]> = { A: [], B: [], C: [] };
   for (const row of rows) byCategory[row.category].push(row);
   for (const cat of ["A", "B", "C"] as const) {
-    byCategory[cat].sort((a, b) => a.minGross - b.minGross);
+    const bands = byCategory[cat];
+    bands.sort((a, b) => a.minGross - b.minGross);
+    for (let i = 1; i < bands.length; i++) {
+      const curr = bands[i];
+      const prev = bands[i - 1];
+      if (!curr || !prev) continue;
+      if (curr.minGross === prev.minGross) {
+        throw new Error(`Duplicate TER minGross ${curr.minGross} in category ${cat}`);
+      }
+      if (curr.rateBps < prev.rateBps) {
+        throw new Error(
+          `Non-monotonic TER rate in category ${cat}: ${curr.rateBps} bps at ${curr.minGross} < ${prev.rateBps} bps at ${prev.minGross}`,
+        );
+      }
+    }
   }
 
   return (status, grossMonthly) => {

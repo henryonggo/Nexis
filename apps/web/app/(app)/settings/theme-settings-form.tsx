@@ -13,18 +13,25 @@ export function ThemeSettingsForm() {
 
   const [theme, setTheme] = useState<"soft-ui" | "mono">("soft-ui");
   const [density, setDensity] = useState<"standard" | "compact">("standard");
-  const [mode, setMode] = useState<"light" | "dark" | "system">("system");
+  const [mode, setMode] = useState<"light" | "dark" | "system">("light");
   const [mounted, setMounted] = useState(false);
 
-  // Load from local storage on mount
+  // Load from local storage / cookie on mount
   useEffect(() => {
     const savedTheme = localStorage.getItem("nexis-theme") as "soft-ui" | "mono" | null;
     const savedDensity = localStorage.getItem("nexis-density") as "standard" | "compact" | null;
-    const savedMode = localStorage.getItem("nexis-mode") as "light" | "dark" | "system" | null;
+    const cookieMode = document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("nexis-mode="))
+      ?.split("=")[1] as "light" | "dark" | "system" | undefined;
+    const savedMode =
+      (localStorage.getItem("nexis-mode") as "light" | "dark" | "system" | null) ??
+      cookieMode ??
+      "light";
 
     if (savedTheme) setTheme(savedTheme);
     if (savedDensity) setDensity(savedDensity);
-    if (savedMode) setMode(savedMode);
+    setMode(savedMode);
 
     setMounted(true);
   }, []);
@@ -47,11 +54,11 @@ export function ThemeSettingsForm() {
         doc.classList.remove("theme-mono");
       }
 
-      // Update density class
+      // Update density data attribute (matches [data-density="compact"] in globals.css)
       if (density === "compact") {
-        doc.classList.add("density-compact");
+        doc.dataset.density = "compact";
       } else {
-        doc.classList.remove("density-compact");
+        delete doc.dataset.density;
       }
 
       // Update dark mode class
@@ -72,8 +79,8 @@ export function ThemeSettingsForm() {
       await setDarkMode(mode);
 
       toast.success(t("saved"));
-    } catch (error) {
-      toast.error("Failed to save appearance settings");
+    } catch {
+      toast.error(t("saveError"));
     }
   };
 
@@ -155,9 +162,7 @@ export function ThemeSettingsForm() {
               className={getThemeButtonClass("soft-ui")}
             >
               <span className="font-semibold text-sm text-ink">{t("themeSoftUi")}</span>
-              <span className="text-xs text-muted mt-1">
-                Warm colors, royal indigo, soft rounded corners and cards
-              </span>
+              <span className="text-xs text-muted mt-1">{t("softUiDesc")}</span>
             </button>
 
             {/* Swiss Mono Option */}
@@ -167,9 +172,7 @@ export function ThemeSettingsForm() {
               className={getThemeButtonClass("mono")}
             >
               <span className="font-semibold text-sm text-ink">{t("themeMono")}</span>
-              <span className="text-xs text-muted mt-1">
-                Monochrome, high contrast, sharp square edges, zero shadows
-              </span>
+              <span className="text-xs text-muted mt-1">{t("monoDesc")}</span>
             </button>
           </div>
         </div>
@@ -185,9 +188,7 @@ export function ThemeSettingsForm() {
               className={getDensityButtonClass("standard")}
             >
               <span className="font-semibold text-sm text-ink">{t("densityStandard")}</span>
-              <span className="text-xs text-muted mt-1">
-                Standard padding, margins, and layout spacing
-              </span>
+              <span className="text-xs text-muted mt-1">{t("standardDesc")}</span>
             </button>
 
             {/* Compact Density */}
@@ -197,9 +198,7 @@ export function ThemeSettingsForm() {
               className={getDensityButtonClass("compact")}
             >
               <span className="font-semibold text-sm text-ink">{t("densityCompact")}</span>
-              <span className="text-xs text-muted mt-1">
-                Compact cells, smaller headers, optimized for data density
-              </span>
+              <span className="text-xs text-muted mt-1">{t("compactDesc")}</span>
             </button>
           </div>
         </div>
@@ -215,7 +214,7 @@ export function ThemeSettingsForm() {
               className={getModeButtonClass("light")}
             >
               <span className="font-semibold text-sm text-ink">{t("modeLight")}</span>
-              <span className="text-xs text-muted mt-1">Light theme</span>
+              <span className="text-xs text-muted mt-1">{t("lightDesc")}</span>
             </button>
 
             {/* Dark Mode */}
@@ -225,7 +224,7 @@ export function ThemeSettingsForm() {
               className={getModeButtonClass("dark")}
             >
               <span className="font-semibold text-sm text-ink">{t("modeDark")}</span>
-              <span className="text-xs text-muted mt-1">Dark theme</span>
+              <span className="text-xs text-muted mt-1">{t("darkDesc")}</span>
             </button>
 
             {/* System Mode */}
@@ -235,7 +234,7 @@ export function ThemeSettingsForm() {
               className={getModeButtonClass("system")}
             >
               <span className="font-semibold text-sm text-ink">{t("modeSystem")}</span>
-              <span className="text-xs text-muted mt-1">Follow OS setting</span>
+              <span className="text-xs text-muted mt-1">{t("systemDesc")}</span>
             </button>
           </div>
         </div>
