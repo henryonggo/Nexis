@@ -24,6 +24,34 @@ function normalizePhone(phone: string): string | null {
   return "+" + clean;
 }
 
+async function timingSafeStringEqual(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const encoder = new TextEncoder();
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+async function isPrivilegedBearer(
+  bearerToken: string,
+  supabaseServiceKey: string,
+  notificationSecret: string,
+): Promise<boolean> {
+  if (await timingSafeStringEqual(bearerToken, supabaseServiceKey)) return true;
+  if (notificationSecret.length > 0 && (await timingSafeStringEqual(bearerToken, notificationSecret))) {
+    return true;
+  }
+  return false;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -77,9 +105,11 @@ serve(async (req) => {
         });
       }
 
-      const isPrivilegedServiceCaller =
-        bearerToken === supabaseServiceKey ||
-        (notificationSecret.length > 0 && bearerToken === notificationSecret);
+      const isPrivilegedServiceCaller = await isPrivilegedBearer(
+        bearerToken,
+        supabaseServiceKey,
+        notificationSecret,
+      );
 
       const { data: approvalReq, error: reqErr } = await supabaseClient
         .from("approval_requests")
@@ -453,9 +483,11 @@ serve(async (req) => {
       });
     }
 
-    const isPrivilegedServiceCaller =
-      bearerToken === supabaseServiceKey ||
-      (notificationSecret.length > 0 && bearerToken === notificationSecret);
+    const isPrivilegedServiceCaller = await isPrivilegedBearer(
+      bearerToken,
+      supabaseServiceKey,
+      notificationSecret,
+    );
 
     if (!userId || typeof userId !== "string") {
       return new Response(JSON.stringify({ error: "userId parameter is required" }), {
