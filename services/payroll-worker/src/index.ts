@@ -1013,6 +1013,27 @@ app.post("/process-report", requireWorkerAuth, async (req, res) => {
   }
 });
 
+/**
+ * Scheduled maintenance endpoint for GCP Cloud Scheduler (hourly):
+ * Flips expired pending/approved rows in `approval_requests` to `expired`
+ * via the `expire_stale_approval_requests()` RPC (migration 20260720143000).
+ */
+app.post("/maintenance/expire-approvals", requireWorkerAuth, async (_req, res) => {
+  try {
+    const { data, error } = await supabase.rpc("expire_stale_approval_requests");
+    if (error) {
+      console.error("[Worker] Failed expiring stale approval requests:", error.message);
+      return res.status(500).json({ error: error.message });
+    }
+    const expiredCount = typeof data === "number" ? data : 0;
+    console.log(`[Worker] Approval expiry sweep completed: ${expiredCount} expired.`);
+    return res.status(200).json({ success: true, expiredCount });
+  } catch (error: any) {
+    console.error("[Worker] Unexpected error in approval expiry sweep:", error);
+    return res.status(500).json({ error: error?.message || "Unknown error occurred during approval sweep." });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`[Worker] Payroll worker server listening on port ${PORT}`);
 });

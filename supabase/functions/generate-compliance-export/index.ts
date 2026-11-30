@@ -7,7 +7,11 @@ const corsHeaders = {
 };
 
 function escapeCSV(val: any): string {
-  const str = val === null || val === undefined ? "" : String(val);
+  const raw = val === null || val === undefined ? "" : String(val);
+  // Neutralize spreadsheet formula injection (=, +, @, tab/CR, or non-numeric leading -)
+  const isFormulaStart =
+    /^[=+@\t\r]/.test(raw) || (raw.startsWith("-") && !/^-\d+(\.\d+)?$/.test(raw));
+  const str = isFormulaStart ? `'${raw}` : raw;
   if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -161,7 +165,7 @@ serve(async (req) => {
       );
     }
 
-    // Fetch payroll items with nested employee profiles and tax profiles
+    // Fetch payroll items with nested employee profiles and tax profiles (tenant-scoped)
     const { data: items, error: itemsErr } = await serviceClient
       .from("payroll_items")
       .select(`
@@ -182,7 +186,8 @@ serve(async (req) => {
           )
         )
       `)
-      .eq("payroll_run_id", run.id);
+      .eq("payroll_run_id", run.id)
+      .eq("company_id", run.company_id);
 
     if (itemsErr || !items) {
       return new Response(JSON.stringify({ error: `Failed to fetch payroll items: ${itemsErr?.message}` }), {
@@ -268,7 +273,7 @@ serve(async (req) => {
     }
 
     // Insert audit log
-    await serviceClient.from("audit_logs").insert({
+    const { error: auditErr } = await serviceClient.from("audit_logs").insert({
       company_id: run.company_id,
       actor_id: user.id,
       action: "generate_compliance_export",
@@ -276,6 +281,9 @@ serve(async (req) => {
       entity_id: run.id,
       metadata: { kind },
     });
+    if (auditErr) {
+      console.warn(`[Export] Failed recording audit_logs for run ${run.id}:`, auditErr.message);
+    }
 
     console.log(`[Export] Successfully generated compliance export downloadUrl for ${kind}`);
 
