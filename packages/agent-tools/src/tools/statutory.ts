@@ -1,6 +1,8 @@
 import type { Rupiah } from "@nexis/money";
 import {
+  computeDecemberReconciliation,
   computeMonthlyPayroll,
+  computeThr,
   ptkpCategory,
   PTKP_STATUSES,
   JKK_RISK_CLASSES,
@@ -11,6 +13,7 @@ import {
   normalizeWorkDays,
   hireProrationFactor,
   prorateByFactor,
+  type AnnualTaxConfig,
   type HireProrationFactor,
   type JkkRiskClass,
   type PayrollConfig,
@@ -19,6 +22,7 @@ import {
   type TerCategory,
 } from "@nexis/payroll";
 import type { HaltReason } from "../result";
+import type { YtdTotals } from "./load-inputs";
 
 /**
  * Shared per-employee statutory computation over PRELOADED rows — the pure
@@ -91,6 +95,25 @@ export interface ProrationOut {
   totalDays: number;
 }
 
+/** December Art. 17 annual PPh 21 reconciliation breakdown (UU HPP). */
+export interface ReconciliationOut {
+  annualGross: Rupiah;
+  annualPensionJhtEmployee: Rupiah;
+  ytdPph21Withheld: Rupiah;
+  biayaJabatan: Rupiah;
+  annualNet: Rupiah;
+  pkp: Rupiah;
+  annualTax: Rupiah;
+  /** annualTax − ytdPph21Withheld. Negative indicates over-withholding (refund). */
+  decemberWithholding: Rupiah;
+}
+
+/** THR (PP 36/2021) entitlement breakdown, present only for `runType: "thr"`. */
+export interface ThrOut {
+  monthsWorked: number;
+  thrAmount: Rupiah;
+}
+
 export interface StatutoryLine {
   employeeId: string;
   fullName: string;
@@ -115,6 +138,10 @@ export interface StatutoryLine {
   result: PayrollResult;
   /** Set only for a genuine new hire whose base_salary + fixed_allowances were working-day-prorated. */
   proration?: ProrationOut;
+  /** Set only for December monthly runs reconciled under Art. 17 progressive rates. */
+  reconciliation?: ReconciliationOut;
+  /** Set only for THR runs (`runType: "thr"`). */
+  thr?: ThrOut;
 }
 
 export interface StatutoryInput {
@@ -135,6 +162,10 @@ export interface StatutoryInput {
   hasScheduledLoans?: boolean;
   hasManualDeductions?: boolean;
   config: PayrollConfig;
+  /** Present for December runs: triggers Art. 17 annual reconciliation. */
+  annualConfig?: AnnualTaxConfig;
+  /** Finalized Jan–Nov YTD totals for this employee (December only). */
+  ytd?: YtdTotals;
   /** YYYY-MM-DD start of the run period. */
   periodStart: string;
   /** YYYY-MM-DD end of the run period. */
@@ -346,6 +377,38 @@ export function computeEmployeeStatutory(input: StatutoryInput): StatutoryOutcom
     input.config,
   );
 
+  let reconciliation: ReconciliationOut | undefined;
+  if (input.annualConfig) {
+    const ytd = input.ytd ?? { annualGross: 0, annualPensionJht: 0, ytdPph21Withheld: 0 };
+    const annualGross = ytd.annualGross + result.gross;
+    const annualPensionJhtEmployee =
+      ytd.annualPensionJht + result.jhtEmployee + result.jpEmployee;
+    const dec = computeDecemberReconciliation(
+      {
+        annualGross,
+        ptkpStatus,
+        hasNpwp: input.tax.has_npwp,
+        annualPensionJhtEmployee,
+        ytdPph21Withheld: ytd.ytdPph21Withheld,
+      },
+      input.annualConfig,
+    );
+    result.pph21 = Math.max(0, dec.decemberWithholding);
+    const statutoryDeductions =
+      result.bpjsKesEmployee + result.jhtEmployee + result.jpEmployee + result.pph21;
+    result.netPay = Math.max(0, result.gross - statutoryDeductions);
+    reconciliation = {
+      annualGross,
+      annualPensionJhtEmployee,
+      ytdPph21Withheld: ytd.ytdPph21Withheld,
+      biayaJabatan: dec.biayaJabatan,
+      annualNet: dec.annualNet,
+      pkp: dec.pkp,
+      annualTax: dec.annualTax,
+      decemberWithholding: dec.decemberWithholding,
+    };
+  }
+
   return {
     line: {
       employeeId: employee.id,
@@ -363,6 +426,138 @@ export function computeEmployeeStatutory(input: StatutoryInput): StatutoryOutcom
       nonTaxableEarnings,
       result,
       ...(proration ? { proration } : {}),
+      ...(reconciliation ? { reconciliation } : {}),
+    },
+  };
+}
+
+function monthsOfService(joinDate: string, year: number, month: number): number {
+  const join = new Date(joinDate);
+  const end = new Date(Date.UTC(year, month, 0));
+  const months =
+    (end.getUTCFullYear() - join.getUTCFullYear()) * 12 +
+    (end.getUTCMonth() - join.getUTCMonth()) +
+    1;
+  return Math.max(0, months);
+}
+
+/**
+ * Pure per-employee THR computation (PP 36/2021) — mirrors
+ * `services/payroll-worker/src/compute.ts` and `apps/web/lib/payroll.ts` to the
+ * single rupiah, while halting strictly whenever `join_date`, compensation, or
+ * tax profile is missing (agents never estimate tenure).
+ */
+export function computeEmployeeThr(input: {
+  employee: { id: string; full_name: string; join_date?: string | null };
+  comps: CompRow[];
+  tax: TaxRow | null;
+  jkkRiskClassRaw: string | null | undefined;
+  year: number;
+  month: number;
+  periodEnd: string;
+}): StatutoryOutcome {
+  const { employee } = input;
+  const halts: HaltReason[] = [];
+
+  let comp: CompRow | null = null;
+  for (const row of input.comps) {
+    if (row.effective_from <= input.periodEnd && (!comp || row.effective_from > comp.effective_from)) {
+      comp = row;
+    }
+  }
+
+  if (!comp) {
+    halts.push({
+      code: "missing_compensation",
+      message: `${employee.full_name} has no compensation row in force on ${input.periodEnd}.`,
+      needs: "compensation row (base_salary, pay_frequency) effective on/before the period end",
+    });
+  } else {
+    if (comp.currency && comp.currency !== "IDR") {
+      halts.push({
+        code: "unsupported_currency",
+        message: `${employee.full_name} has compensation in "${comp.currency}"; THR agent tools compute IDR-denominated compensation only.`,
+      });
+    }
+    if (comp.pay_frequency !== "monthly") {
+      halts.push({
+        code: "unsupported_pay_frequency",
+        message: `${employee.full_name} is paid "${comp.pay_frequency}"; THR agent tools compute monthly-paid employees only.`,
+      });
+    } else if (!Number.isFinite(comp.base_salary) || comp.base_salary <= 0) {
+      halts.push({
+        code: "invalid_compensation",
+        message: `${employee.full_name} has non-positive base_salary (${comp.base_salary}).`,
+        needs: "positive integer rupiah base_salary in compensation",
+      });
+    }
+  }
+
+  if (!employee.join_date || Number.isNaN(new Date(employee.join_date).getTime())) {
+    halts.push({
+      code: "missing_join_date",
+      message: `${employee.full_name} has no valid join_date; THR tenure cannot be estimated.`,
+      needs: "employees.join_date (YYYY-MM-DD) for PP 36/2021 tenure proration",
+    });
+  }
+
+  if (!input.tax) {
+    halts.push({
+      code: "missing_tax_profile",
+      message: `${employee.full_name} has no tax profile (PTKP status, NPWP).`,
+      needs: "tax_profile row (ptkp_status, has_npwp)",
+    });
+  } else if (!PTKP_STATUSES.has(input.tax.ptkp_status as PtkpStatus)) {
+    halts.push({
+      code: "invalid_ptkp_status",
+      message: `Unknown PTKP status "${input.tax.ptkp_status}" for ${employee.full_name}.`,
+      needs: "one of TK/0..TK/3, K/0..K/3",
+    });
+  }
+
+  const rawRisk = input.jkkRiskClassRaw;
+  const jkkRiskClass: JkkRiskClass =
+    rawRisk && JKK_RISK_CLASSES.has(rawRisk as JkkRiskClass)
+      ? (rawRisk as JkkRiskClass)
+      : "low";
+
+  if (halts.length > 0 || !comp || !input.tax || !employee.join_date) return { halts };
+
+  const ptkpStatus = input.tax.ptkp_status as PtkpStatus;
+  const baseSalary = Math.round(comp.base_salary);
+  const monthsWorked = monthsOfService(employee.join_date, input.year, input.month);
+  const thrAmount = computeThr(baseSalary, monthsWorked);
+
+  return {
+    line: {
+      employeeId: employee.id,
+      fullName: employee.full_name,
+      inputs: {
+        baseSalary,
+        fixedAllowances: 0,
+        gross: thrAmount,
+        ptkpStatus,
+        terCategory: ptkpCategory(ptkpStatus),
+        hasNpwp: input.tax.has_npwp,
+        jkkRiskClass,
+      },
+      earnings: [],
+      nonTaxableEarnings: 0,
+      result: {
+        gross: thrAmount,
+        bpjsKesEmployee: 0,
+        bpjsKesEmployer: 0,
+        jhtEmployee: 0,
+        jhtEmployer: 0,
+        jpEmployee: 0,
+        jpEmployer: 0,
+        jkkEmployer: 0,
+        jkmEmployer: 0,
+        pph21: 0,
+        terRateBps: 0,
+        netPay: thrAmount,
+      },
+      thr: { monthsWorked, thrAmount },
     },
   };
 }

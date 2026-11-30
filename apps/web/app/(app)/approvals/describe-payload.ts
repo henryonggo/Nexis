@@ -33,7 +33,14 @@ export function describePayload(toolName: string, payload: unknown, t: Translate
     typeof p.year === "number" &&
     typeof p.month === "number"
   ) {
-    return t("payloadDescription.createDraftPayrollRun", { period: formatPeriod(p.year, p.month) });
+    const period = formatPeriod(p.year, p.month);
+    if (p.runType === "thr") {
+      return t("payloadDescription.createDraftThrRun", { period });
+    }
+    if (p.month === 12) {
+      return t("payloadDescription.createDraftDecemberRun", { period });
+    }
+    return t("payloadDescription.createDraftPayrollRun", { period });
   }
 
   if (isRunIdPayload(toolName) && typeof p.runId === "string") {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@nexis/types";
 import { defineTool, type ToolContext } from "@nexis/agent-tools";
-import { runPayrollCycle, type ModelClient, type ModelResponse } from "./driver";
+import { formatProposalSummary, runPayrollCycle, type ModelClient, type ModelResponse } from "./driver";
 import { toAnthropicTools } from "./tool-adapter";
 
 /**
@@ -696,5 +696,17 @@ describe("GUARDRAILS #6 — effort & proposal summaries", () => {
       tools: [haltTool, mutateTool],
     });
     expect(result.status).toBe("halted");
+  });
+
+  it("formats human-readable Indonesian proposal summaries for monthly, December reconciliation, and THR drafts", () => {
+    expect(formatProposalSummary("create_draft_payroll_run", { year: 2026, month: 7 })).toBe(
+      "Buat draf payroll periode Juli 2026",
+    );
+    expect(formatProposalSummary("create_draft_payroll_run", { year: 2026, month: 12 })).toBe(
+      "Buat draf payroll periode Desember 2026 (Rekonsiliasi PPh 21 Tahunan)",
+    );
+    expect(
+      formatProposalSummary("create_draft_payroll_run", { year: 2027, month: 3, runType: "thr" }),
+    ).toBe("Buat draf THR periode Maret 2027");
   });
 });

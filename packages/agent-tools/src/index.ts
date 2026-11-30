@@ -60,7 +60,13 @@ export {
   type ListPayrollRunsOutput,
   type PayrollRunSummary,
 } from "./tools/list-payroll-runs";
-export { type ProrationOut, type StatutoryLine } from "./tools/statutory";
+export {
+  type ProrationOut,
+  type ReconciliationOut,
+  type StatutoryLine,
+  type ThrOut,
+} from "./tools/statutory";
+export { type YtdTotals } from "./tools/load-inputs";
 
 import { fetchEmployeeRoster } from "./tools/fetch-employee-roster";
 import { computePph21ForEmployee } from "./tools/compute-pph21";

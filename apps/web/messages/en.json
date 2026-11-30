@@ -1242,6 +1242,8 @@
     "latestCycleSummary": "Latest agent calculation summary",
     "payloadDescription": {
       "createDraftPayrollRun": "Create the draft payroll run for {period}.",
+      "createDraftDecemberRun": "Create the {period} payroll draft (annual PPh 21 reconciliation).",
+      "createDraftThrRun": "Create the draft THR run for {period}.",
       "runId": "Run ID: {runId}"
     },
     "agentHistory": {

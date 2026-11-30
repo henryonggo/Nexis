@@ -473,4 +473,45 @@ describe("compute_pph21_for_employee", () => {
     expect(result.data.result.jpEmployee).toBe(67_000);
     expect(result.data.result.netPay).toBe(6_415_250);
   });
+
+  it("computes December Art. 17 annual reconciliation for a single employee with finalized YTD history", async () => {
+    const tables = baseTables();
+    for (let m = 1; m <= 11; m++) {
+      const runId = `run-2026-${m}`;
+      tables.payroll_runs.push({
+        id: runId,
+        company_id: COMPANY_ID,
+        period_year: 2026,
+        period_month: m,
+        status: "completed",
+      });
+      tables.payroll_items.push({
+        payroll_run_id: runId,
+        company_id: COMPANY_ID,
+        employee_id: EMP_BUDI,
+        gross_pay: 10_000_000,
+        jht_employee: 200_000,
+        jp_employee: 100_000,
+        pph21: 75_000,
+      });
+    }
+
+    const result = await executeTool(
+      computePph21ForEmployee,
+      { employeeId: EMP_BUDI, year: 2026, month: 12 },
+      makeCtx(tables),
+    );
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    expect(result.data.reconciliation).toMatchObject({
+      annualGross: 120_000_000,
+      annualPensionJhtEmployee: 3_600_000,
+      ytdPph21Withheld: 825_000,
+      annualTax: 2_820_000,
+      decemberWithholding: 1_995_000,
+    });
+    expect(result.data.result.pph21).toBe(1_995_000);
+    expect(result.data.result.netPay).toBe(7_605_000);
+  });
 });

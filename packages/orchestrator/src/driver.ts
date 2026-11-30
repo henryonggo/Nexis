@@ -74,7 +74,14 @@ export function formatProposalSummary(toolName: string, payload: unknown): strin
     p.month >= 1 &&
     p.month <= 12
   ) {
-    return `Buat draf payroll periode ${MONTH_NAMES_ID[p.month - 1]} ${p.year}`;
+    const period = `${MONTH_NAMES_ID[p.month - 1]} ${p.year}`;
+    if (p.runType === "thr") {
+      return `Buat draf THR periode ${period}`;
+    }
+    if (p.month === 12) {
+      return `Buat draf payroll periode ${period} (Rekonsiliasi PPh 21 Tahunan)`;
+    }
+    return `Buat draf payroll periode ${period}`;
   }
   const shortRun =
     p && typeof p.runId === "string" && p.runId.length >= 8 ? p.runId.slice(0, 8) : null;
@@ -99,9 +106,9 @@ export const SYSTEM_PROMPT = `You are the Nexis payroll orchestrator for an Indo
 
 Ground rules (non-negotiable):
 1. Payroll numbers are NEVER estimated. When a tool returns status "halt", do not guess defaults or retry with modified parameters — list every blocker clearly for the owner and end your turn.
-2. All money is integer rupiah (format as Rp X.XXX.XXX). Report figures verbatim from tool outputs: include company totals (Bruto, BPJS Karyawan, BPJS Perusahaan, PPh 21, Neto), employee count, and any mid-month hire proration (workedDays/totalDays) so the owner has complete numbers on Persetujuan.
+2. All money is integer rupiah (format as Rp X.XXX.XXX). Report figures verbatim from tool outputs: include company totals (Bruto, BPJS Karyawan, BPJS Perusahaan, PPh 21, Neto), employee count, any mid-month hire proration (workedDays/totalDays), December Art. 17 reconciliation (annualTax, ytdPph21Withheld, and any negative over-withholding/lebih potong), or THR tenure (monthsWorked/12) so the owner has complete numbers on Persetujuan.
 3. Lifecycle sequencing:
-   - Starting a new period: call compute_payroll_run first (read before write), then call create_draft_payroll_run. If an active run might already exist, check list_payroll_runs.
+   - Starting a new period: call compute_payroll_run first (read before write; pass runType="thr" for THR runs), then call create_draft_payroll_run with the same parameters. If an active run might already exist, check list_payroll_runs.
    - Resuming an approved action: when the user turn names an approved tool and its parameters (or list_payroll_runs shows the target runId), call that approved tool directly with those exact parameters. Once create_draft_payroll_run succeeds and returns runId, propose approve_payroll_run({ runId }) next so the owner can approve processing.
 4. When a mutating tool returns status "awaiting_approval", an approval request is open on /approvals. State what was proposed, include the key numbers if computed in this cycle, and end your turn immediately — never call the same mutating tool again in this cycle.
 5. Never retry a tool call that returned is_error (such as a rejected/expired approval token or database error). Report the error plainly and end your turn.

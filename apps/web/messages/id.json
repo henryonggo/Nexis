@@ -1242,6 +1242,8 @@
     "latestCycleSummary": "Ringkasan perhitungan agen terakhir",
     "payloadDescription": {
       "createDraftPayrollRun": "Buat draf payroll untuk {period}.",
+      "createDraftDecemberRun": "Buat draf payroll {period} (rekonsiliasi PPh 21 tahunan).",
+      "createDraftThrRun": "Buat draf THR untuk {period}.",
       "runId": "ID run: {runId}"
     },
     "agentHistory": {

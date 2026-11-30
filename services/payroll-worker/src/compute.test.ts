@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@nexis/types";
 import { computePayrollRun, executeTool } from "@nexis/agent-tools";
+import { buildAnnualTaxConfig } from "@nexis/payroll";
 import {
   buildWorkerBulkEarnings,
   computeWorkerEmployeeItem,
@@ -49,16 +50,24 @@ function minimalFakeSupabase(tables: Record<string, Record<string, unknown>[]>) 
             rows = rows.filter((r) => r[col] === val);
             return q;
           },
+          in: (col: string, vals: readonly unknown[]) => {
+            rows = rows.filter((r) => vals.includes(r[col]));
+            return q;
+          },
           is: (col: string, val: unknown) => {
             rows = rows.filter((r) => (val === null ? r[col] == null : r[col] === val));
             return q;
           },
-          gte: (col: string, val: string) => {
-            rows = rows.filter((r) => String(r[col]) >= val);
+          gte: (col: string, val: string | number) => {
+            rows = rows.filter((r) =>
+              typeof val === "number" ? Number(r[col]) >= val : String(r[col]) >= val,
+            );
             return q;
           },
-          lte: (col: string, val: string) => {
-            rows = rows.filter((r) => String(r[col]) <= val);
+          lte: (col: string, val: string | number) => {
+            rows = rows.filter((r) =>
+              typeof val === "number" ? Number(r[col]) <= val : String(r[col]) <= val,
+            );
             return q;
           },
           order: (col: string, opts?: { ascending?: boolean }) => {
@@ -264,5 +273,261 @@ describe("payroll-worker parity with @nexis/agent-tools (Customer Zero shape)", 
         { total_bpjs_employee: 0, total_pph21: 0, total_gross: 5_000_000 },
       ),
     ).toBe("monthly");
+  });
+
+  it("matches computePayrollRun to the single rupiah for December Art. 17 annual reconciliation", async () => {
+    const PTKP_ROWS = [
+      { status: "TK/0", annual_amount: 54_000_000, effective_from: "2024-01-01", effective_to: null },
+      { status: "TK/1", annual_amount: 58_500_000, effective_from: "2024-01-01", effective_to: null },
+      { status: "TK/2", annual_amount: 63_000_000, effective_from: "2024-01-01", effective_to: null },
+      { status: "TK/3", annual_amount: 67_500_000, effective_from: "2024-01-01", effective_to: null },
+      { status: "K/0", annual_amount: 58_500_000, effective_from: "2024-01-01", effective_to: null },
+      { status: "K/1", annual_amount: 63_000_000, effective_from: "2024-01-01", effective_to: null },
+      { status: "K/2", annual_amount: 67_500_000, effective_from: "2024-01-01", effective_to: null },
+      { status: "K/3", annual_amount: 72_000_000, effective_from: "2024-01-01", effective_to: null },
+    ];
+    const TAX_BRACKET_ROWS = [
+      { lower_bound: 0, upper_bound: 60_000_000, rate_bps: 500, effective_from: "2024-01-01", effective_to: null },
+      { lower_bound: 60_000_000, upper_bound: 250_000_000, rate_bps: 1_500, effective_from: "2024-01-01", effective_to: null },
+      { lower_bound: 250_000_000, upper_bound: 500_000_000, rate_bps: 2_500, effective_from: "2024-01-01", effective_to: null },
+      { lower_bound: 500_000_000, upper_bound: 5_000_000_000, rate_bps: 3_000, effective_from: "2024-01-01", effective_to: null },
+      { lower_bound: 5_000_000_000, upper_bound: null, rate_bps: 3_500, effective_from: "2024-01-01", effective_to: null },
+    ];
+
+    const employees = [
+      { id: "e0000000-0000-0000-0000-000000000011", company_id: COMPANY_ID, full_name: "Andi Wijaya", status: "active", join_date: "2024-03-01" },
+      { id: "e0000000-0000-0000-0000-000000000012", company_id: COMPANY_ID, full_name: "Siti Rahayu", status: "active", join_date: "2025-01-01" },
+    ];
+    const comps = [
+      {
+        company_id: COMPANY_ID,
+        employee_id: employees[0]!.id,
+        base_salary: 13_000_000,
+        pay_frequency: "monthly",
+        fixed_allowances: 0,
+        bpjs_kes_enrolled: true,
+        jht_enrolled: true,
+        jp_enrolled: true,
+        effective_from: "2025-01-01",
+        work_days: null,
+      },
+      {
+        company_id: COMPANY_ID,
+        employee_id: employees[1]!.id,
+        base_salary: 5_000_000,
+        pay_frequency: "monthly",
+        fixed_allowances: 0,
+        bpjs_kes_enrolled: true,
+        jht_enrolled: true,
+        jp_enrolled: true,
+        effective_from: "2025-01-01",
+        work_days: null,
+      },
+    ];
+    const taxes = [
+      { company_id: COMPANY_ID, employee_id: employees[0]!.id, ptkp_status: "K/1", has_npwp: true },
+      { company_id: COMPANY_ID, employee_id: employees[1]!.id, ptkp_status: "TK/0", has_npwp: true },
+    ];
+    const payrollRuns = Array.from({ length: 11 }, (_, idx) => ({
+      id: `run-2026-${idx + 1}`,
+      company_id: COMPANY_ID,
+      period_year: 2026,
+      period_month: idx + 1,
+      status: "paid",
+    }));
+    const payrollItems = payrollRuns.flatMap((run) => [
+      {
+        payroll_run_id: run.id,
+        company_id: COMPANY_ID,
+        employee_id: employees[0]!.id,
+        gross_pay: 13_000_000,
+        jht_employee: 260_000,
+        jp_employee: 105_474,
+        pph21: 390_000,
+      },
+      {
+        payroll_run_id: run.id,
+        company_id: COMPANY_ID,
+        employee_id: employees[1]!.id,
+        gross_pay: 5_000_000,
+        jht_employee: 100_000,
+        jp_employee: 50_000,
+        pph21: run.period_month === 6 ? 400_000 : 0,
+      },
+    ]);
+
+    const agentRes = await executeTool(
+      computePayrollRun,
+      { year: 2026, month: 12 },
+      {
+        supabase: minimalFakeSupabase({
+          employees,
+          compensation: comps,
+          tax_profile: taxes,
+          company_settings: [{ company_id: COMPANY_ID, jkk_risk_class: "low", work_days: [1, 2, 3, 4, 5] }],
+          bpjs_config: BPJS_ROWS,
+          ter_rates: TER_ROWS,
+          ptkp_rates: PTKP_ROWS,
+          tax_brackets: TAX_BRACKET_ROWS,
+          payroll_runs: payrollRuns,
+          payroll_items: payrollItems,
+          custom_earning_types: [],
+          employee_earning: [],
+          employee_earning_group: [],
+          overtime_entries: [],
+        }),
+        companyId: COMPANY_ID,
+        actorId: "owner-1",
+      },
+    );
+    expect(agentRes.status).toBe("ok");
+    if (agentRes.status !== "ok") return;
+
+    const config = resolveWorkerPayrollConfig(null, BPJS_ROWS, TER_ROWS, "2026-12-01");
+    const annualConfig = buildAnnualTaxConfig(PTKP_ROWS, TAX_BRACKET_ROWS);
+    const bulkEarnings = buildWorkerBulkEarnings({
+      types: [],
+      groupItems: [],
+      assignments: [],
+      manualRows: [],
+    });
+    const ytdByEmp = new Map([
+      [employees[0]!.id, { annualGross: 11 * 13_000_000, annualPensionJht: 11 * (260_000 + 105_474), ytdPph21Withheld: 11 * 390_000 }],
+      [employees[1]!.id, { annualGross: 11 * 5_000_000, annualPensionJht: 11 * 150_000, ytdPph21Withheld: 400_000 }],
+    ]);
+
+    for (let i = 0; i < employees.length; i++) {
+      const emp = employees[i]!;
+      const workerItem = computeWorkerEmployeeItem({
+        employee: emp,
+        empComps: comps.filter((c) => c.employee_id === emp.id),
+        tax: taxes.find((t) => t.employee_id === emp.id),
+        year: 2026,
+        month: 12,
+        runType: "monthly",
+        jkkRiskClassRaw: "low",
+        workweekDays: 5,
+        companyWorkDaysRaw: [1, 2, 3, 4, 5],
+        config,
+        annualConfig,
+        ytd: ytdByEmp.get(emp.id),
+        overtimeEntries: [],
+        holidayDates: new Set(),
+        attendedDatesCount: 0,
+        bulkEarnings,
+        claims: { taxableAmount: 0, nonTaxableAmount: 0 },
+        loanDeduction: 0,
+        manualDeduction: 0,
+        currencies: [],
+        exchangeRates: [],
+      });
+      const agentLine = agentRes.data.lines[i]!;
+      expect(workerItem.gross).toBe(agentLine.result.gross);
+      expect(workerItem.pph21).toBe(agentLine.result.pph21);
+      expect(workerItem.bpjsKesEmployee).toBe(agentLine.result.bpjsKesEmployee);
+      expect(workerItem.jhtEmployee).toBe(agentLine.result.jhtEmployee);
+      expect(workerItem.jpEmployee).toBe(agentLine.result.jpEmployee);
+      expect(workerItem.netPay).toBe(agentLine.result.netPay);
+    }
+  });
+
+  it("matches computePayrollRun to the single rupiah for THR runs across full-year and prorated tenure", async () => {
+    const employees = [
+      { id: "e0000000-0000-0000-0000-000000000021", company_id: COMPANY_ID, full_name: "Andi Wijaya", status: "active", join_date: "2024-03-01" },
+      { id: "e0000000-0000-0000-0000-000000000022", company_id: COMPANY_ID, full_name: "Dina Kartika", status: "active", join_date: "2026-10-01" },
+    ];
+    const comps = [
+      {
+        company_id: COMPANY_ID,
+        employee_id: employees[0]!.id,
+        base_salary: 10_000_000,
+        pay_frequency: "monthly",
+        fixed_allowances: 0,
+        bpjs_kes_enrolled: true,
+        jht_enrolled: true,
+        jp_enrolled: true,
+        effective_from: "2025-01-01",
+        work_days: null,
+      },
+      {
+        company_id: COMPANY_ID,
+        employee_id: employees[1]!.id,
+        base_salary: 6_000_000,
+        pay_frequency: "monthly",
+        fixed_allowances: 0,
+        bpjs_kes_enrolled: true,
+        jht_enrolled: true,
+        jp_enrolled: true,
+        effective_from: "2026-10-01",
+        work_days: null,
+      },
+    ];
+    const taxes = [
+      { company_id: COMPANY_ID, employee_id: employees[0]!.id, ptkp_status: "K/1", has_npwp: true },
+      { company_id: COMPANY_ID, employee_id: employees[1]!.id, ptkp_status: "TK/0", has_npwp: true },
+    ];
+
+    const agentRes = await executeTool(
+      computePayrollRun,
+      { year: 2027, month: 3, runType: "thr" },
+      {
+        supabase: minimalFakeSupabase({
+          employees,
+          compensation: comps,
+          tax_profile: taxes,
+          company_settings: [{ company_id: COMPANY_ID, jkk_risk_class: "low", work_days: [1, 2, 3, 4, 5] }],
+          bpjs_config: BPJS_ROWS,
+          ter_rates: TER_ROWS,
+          custom_earning_types: [],
+          employee_earning: [],
+          employee_earning_group: [],
+          overtime_entries: [],
+        }),
+        companyId: COMPANY_ID,
+        actorId: "owner-1",
+      },
+    );
+    expect(agentRes.status).toBe("ok");
+    if (agentRes.status !== "ok") return;
+
+    const config = resolveWorkerPayrollConfig(null, BPJS_ROWS, TER_ROWS, "2027-03-01");
+    const bulkEarnings = buildWorkerBulkEarnings({
+      types: [],
+      groupItems: [],
+      assignments: [],
+      manualRows: [],
+    });
+
+    for (let i = 0; i < employees.length; i++) {
+      const emp = employees[i]!;
+      const workerItem = computeWorkerEmployeeItem({
+        employee: emp,
+        empComps: comps.filter((c) => c.employee_id === emp.id),
+        tax: taxes.find((t) => t.employee_id === emp.id),
+        year: 2027,
+        month: 3,
+        runType: "thr",
+        jkkRiskClassRaw: "low",
+        workweekDays: 5,
+        companyWorkDaysRaw: [1, 2, 3, 4, 5],
+        config,
+        overtimeEntries: [],
+        holidayDates: new Set(),
+        attendedDatesCount: 0,
+        bulkEarnings,
+        claims: { taxableAmount: 0, nonTaxableAmount: 0 },
+        loanDeduction: 0,
+        manualDeduction: 0,
+        currencies: [],
+        exchangeRates: [],
+      });
+      const agentLine = agentRes.data.lines[i]!;
+      expect(workerItem.gross).toBe(agentLine.result.gross);
+      expect(workerItem.pph21).toBe(agentLine.result.pph21);
+      expect(workerItem.bpjsKesEmployee).toBe(agentLine.result.bpjsKesEmployee);
+      expect(workerItem.jhtEmployee).toBe(agentLine.result.jhtEmployee);
+      expect(workerItem.jpEmployee).toBe(agentLine.result.jpEmployee);
+      expect(workerItem.netPay).toBe(agentLine.result.netPay);
+    }
   });
 });

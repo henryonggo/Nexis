@@ -190,11 +190,170 @@ describe("compute_payroll_run", () => {
     expect("data" in result).toBe(false);
   });
 
-  it("halts on December runs (annual progressive reconciliation not yet exposed as an agent tool)", async () => {
-    const result = await executeTool(computePayrollRun, { year: 2026, month: 12 }, makeCtx(completedTables()));
+  it("computes December Art. 17 annual reconciliation from finalized Jan–Nov YTD runs (including negative refund visibility)", async () => {
+    const tables = completedTables();
+    // 11 finalized Jan–Nov runs for 2026.
+    for (let m = 1; m <= 11; m++) {
+      const runId = `run-2026-${m}`;
+      tables.payroll_runs.push({
+        id: runId,
+        company_id: COMPANY_ID,
+        period_year: 2026,
+        period_month: m,
+        status: "paid",
+      });
+      tables.payroll_items.push(
+        {
+          payroll_run_id: runId,
+          company_id: COMPANY_ID,
+          employee_id: EMP_BUDI,
+          gross_pay: 10_000_000,
+          jht_employee: 200_000,
+          jp_employee: 100_000,
+          pph21: 75_000,
+        },
+        {
+          payroll_run_id: runId,
+          company_id: COMPANY_ID,
+          employee_id: EMP_SITI,
+          gross_pay: 5_000_000,
+          jht_employee: 100_000,
+          jp_employee: 50_000,
+          // Simulate over-withholding earlier in the year (e.g. a mid-year bonus month)
+          pph21: m === 6 ? 500_000 : 0,
+        },
+      );
+    }
+
+    const result = await executeTool(computePayrollRun, { year: 2026, month: 12 }, makeCtx(tables));
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    expect(result.data.runType).toBe("monthly");
+    const budi = result.data.lines.find((l) => l.employeeId === EMP_BUDI)!;
+    // Budi: annualGross 120M, biayaJabatan 6M, JHT+JP 3.6M -> annualNet 110.4M;
+    // PTKP TK/0 54M -> PKP 56.4M -> annualTax 2,820,000; YTD withheld 825,000 -> Dec 1,995,000.
+    expect(budi.reconciliation).toEqual({
+      annualGross: 120_000_000,
+      annualPensionJhtEmployee: 3_600_000,
+      ytdPph21Withheld: 825_000,
+      biayaJabatan: 6_000_000,
+      annualNet: 110_400_000,
+      pkp: 56_400_000,
+      annualTax: 2_820_000,
+      decemberWithholding: 1_995_000,
+    });
+    expect(budi.result.pph21).toBe(1_995_000);
+    expect(budi.result.netPay).toBe(7_605_000);
+
+    const siti = result.data.lines.find((l) => l.employeeId === EMP_SITI)!;
+    // Siti: annualGross 60M, biayaJabatan 3M, JHT+JP 1.8M -> annualNet 55.2M;
+    // PKP 1.2M -> annualTax 60,000; YTD withheld 500,000 -> raw -440,000 (refund), pph21 floored at 0.
+    expect(siti.reconciliation).toEqual({
+      annualGross: 60_000_000,
+      annualPensionJhtEmployee: 1_800_000,
+      ytdPph21Withheld: 500_000,
+      biayaJabatan: 3_000_000,
+      annualNet: 55_200_000,
+      pkp: 1_200_000,
+      annualTax: 60_000,
+      decemberWithholding: -440_000,
+    });
+    expect(siti.result.pph21).toBe(0);
+    expect(siti.result.netPay).toBe(4_800_000);
+    expect(result.data.totals.pph21).toBe(1_995_000);
+  });
+
+  it("halts December reconciliation when an earlier Jan–Nov run is still unfinalized or annual tax config is missing", async () => {
+    const tables = completedTables();
+    tables.payroll_runs.push({
+      id: "run-nov-draft",
+      company_id: COMPANY_ID,
+      period_year: 2026,
+      period_month: 11,
+      status: "draft",
+    });
+    const resUnfinalized = await executeTool(computePayrollRun, { year: 2026, month: 12 }, makeCtx(tables));
+    expect(resUnfinalized.status).toBe("halt");
+    if (resUnfinalized.status === "halt") {
+      expect(resUnfinalized.reasons.map((r) => r.code)).toEqual(["unfinalized_ytd_runs"]);
+    }
+
+    const tablesNoConfig = completedTables();
+    tablesNoConfig.tax_brackets = [];
+    const resNoConfig = await executeTool(computePayrollRun, { year: 2026, month: 12 }, makeCtx(tablesNoConfig));
+    expect(resNoConfig.status).toBe("halt");
+    if (resNoConfig.status === "halt") {
+      expect(resNoConfig.reasons.map((r) => r.code)).toEqual(["missing_annual_tax_config"]);
+    }
+  });
+
+  it("computes THR (runType='thr') per PP 36/2021 tenure proration with 0 BPJS and 0 PPh 21", async () => {
+    const tables = completedTables();
+    const EMP_PRORATED = "20000000-0000-0000-0000-000000000008";
+    tables.employees.push({
+      id: EMP_PRORATED,
+      company_id: COMPANY_ID,
+      employee_no: "BW-008",
+      full_name: "Dina Kartika",
+      status: "active",
+      join_date: "2026-10-01", // 6 months of service by 2027-03-31
+    });
+    tables.compensation.push({
+      company_id: COMPANY_ID,
+      employee_id: EMP_PRORATED,
+      base_salary: 6_000_000,
+      pay_frequency: "monthly",
+      fixed_allowances: 0,
+      bpjs_kes_enrolled: true,
+      jht_enrolled: true,
+      jp_enrolled: true,
+      effective_from: "2026-10-01",
+    });
+    tables.tax_profile.push({
+      company_id: COMPANY_ID,
+      employee_id: EMP_PRORATED,
+      ptkp_status: "TK/0",
+      has_npwp: true,
+    });
+
+    const result = await executeTool(
+      computePayrollRun,
+      { year: 2027, month: 3, runType: "thr" },
+      makeCtx(tables),
+    );
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    expect(result.data.runType).toBe("thr");
+    const budi = result.data.lines.find((l) => l.employeeId === EMP_BUDI)!;
+    const dina = result.data.lines.find((l) => l.employeeId === EMP_PRORATED)!;
+    const siti = result.data.lines.find((l) => l.employeeId === EMP_SITI)!;
+
+    expect(budi.thr).toEqual({ monthsWorked: 37, thrAmount: 10_000_000 });
+    expect(dina.thr).toEqual({ monthsWorked: 6, thrAmount: 3_000_000 });
+    expect(siti.thr).toEqual({ monthsWorked: 27, thrAmount: 5_000_000 });
+    expect(result.data.totals).toEqual({
+      gross: 18_000_000,
+      bpjsEmployee: 0,
+      bpjsEmployer: 0,
+      pph21: 0,
+      net: 18_000_000,
+      nonTaxableEarnings: 0,
+    });
+  });
+
+  it("halts THR when any active employee has no join_date (never estimates tenure)", async () => {
+    const tables = completedTables();
+    (tables.employees[0] as Record<string, unknown>).join_date = null;
+    const result = await executeTool(
+      computePayrollRun,
+      { year: 2027, month: 3, runType: "thr" },
+      makeCtx(tables),
+    );
     expect(result.status).toBe("halt");
     if (result.status !== "halt") return;
-    expect(result.reasons.map((r) => r.code)).toEqual(["december_reconciliation_not_supported"]);
+    expect(result.reasons.map((r) => r.code)).toEqual(["missing_join_date"]);
   });
 
   it("halts rather than miscomputing when foreign currency, claims, loans, or manual deductions exist", async () => {
