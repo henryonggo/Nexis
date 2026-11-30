@@ -65,6 +65,27 @@ curl -X POST http://localhost:3001/process-report \
   -d '{"jobId": "your-report-job-uuid"}'
 ```
 
+### 4. Approval Request Expiry Sweep (Cloud Scheduler)
+
+Flips stale `pending` / `approved` rows past `expires_at` to `expired` via `public.expire_stale_approval_requests()` (see migration `20260720143000_agent_cycles_and_approval_expiry.sql`):
+
+```bash
+curl -X POST http://localhost:3001/maintenance/expire-approvals \
+  -H "Authorization: Bearer $PAYROLL_WORKER_TOKEN"
+# -> {"success":true,"expiredCount":0}
+```
+
+Example hourly GCP Cloud Scheduler job (Production / OIDC):
+
+```bash
+gcloud scheduler jobs create http nexis-expire-approvals \
+  --location=asia-southeast1 \
+  --schedule="0 * * * *" \
+  --uri="$PAYROLL_WORKER_URL/maintenance/expire-approvals" \
+  --http-method=POST \
+  --oidc-service-account-email="$PAYROLL_WORKER_INVOKER_SA"
+```
+
 *Trigger Seam*: In beta/local development, these are triggered via direct POST requests from Next.js server actions (`apps/web/lib/payroll-worker.ts` and `apps/web/lib/report-worker.ts`) with `Authorization: Bearer $PAYROLL_WORKER_TOKEN`. In production, requests are queued via GCP Cloud Tasks using OIDC-authorized invocation.
 
 ## Cloud Run Deployment

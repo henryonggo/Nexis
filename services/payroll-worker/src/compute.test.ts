@@ -530,4 +530,99 @@ describe("payroll-worker parity with @nexis/agent-tools (Customer Zero shape)", 
       expect(workerItem.netPay).toBe(agentLine.result.netPay);
     }
   });
+
+  it("converts IDR configurable earnings into payCurrency without mixing units and guards invalid FX rates", () => {
+    const config = resolveWorkerPayrollConfig(null, BPJS_ROWS, TER_ROWS, "2026-07-01");
+    const earningTypes = [
+      { id: "et-1", company_id: COMPANY_ID, name: "Transport", calc: "fixed", amount: 1_600_000, rate_bps: null, base: null, taxable: true, active: true },
+    ];
+    const empId = "e0000000-0000-0000-0000-000000000099";
+    const bulkEarnings = buildWorkerBulkEarnings({
+      types: earningTypes,
+      groupItems: [],
+      assignments: [],
+      manualRows: [{ employee_id: empId, custom_type_id: "et-1", amount_override: null, enabled: true }],
+    });
+    const currencies = [{ code: "USD", decimals: 2 }];
+    const exchangeRates = [{ base: "IDR", quote: "USD", rate: 16_000, effective_from: "2026-01-01" }];
+
+    const item = computeWorkerEmployeeItem({
+      employee: { id: empId, full_name: "Expat USD", join_date: "2025-01-01" },
+      empComps: [
+        {
+          employee_id: empId,
+          base_salary: 100_000, // $1,000.00 in USD cents -> Rp 16,000,000
+          pay_frequency: "monthly",
+          fixed_allowances: 5_000, // $50.00 in USD cents -> Rp 800,000
+          currency: "USD",
+          bpjs_kes_enrolled: true,
+          jht_enrolled: true,
+          jp_enrolled: true,
+          effective_from: "2025-01-01",
+          work_days: null,
+        },
+      ],
+      tax: { employee_id: empId, ptkp_status: "TK/0", has_npwp: true },
+      year: 2026,
+      month: 7,
+      runType: "monthly",
+      jkkRiskClassRaw: "low",
+      workweekDays: 5,
+      companyWorkDaysRaw: [1, 2, 3, 4, 5],
+      config,
+      overtimeEntries: [],
+      holidayDates: new Set(),
+      attendedDatesCount: 0,
+      bulkEarnings,
+      claims: { taxableAmount: 0, nonTaxableAmount: 0 },
+      loanDeduction: 0,
+      manualDeduction: 0,
+      currencies,
+      exchangeRates,
+    });
+
+    // Rp 800,000 (USD $50) + Rp 1,600,000 (IDR transport = USD $100) = Rp 2,400,000 / 15,000 USD cents ($150.00)
+    expect(item.baseSalary).toBe(16_000_000);
+    expect(item.allowances).toBe(2_400_000);
+    expect(item.payCurrency).toBe("USD");
+    expect(item.payCurrencyAllowances).toBe(15_000); // $50.00 + $100.00 = $150.00 in cents
+
+    // Invalid (zero/negative) exchange rate must throw instead of producing NaN/Infinity
+    expect(() =>
+      computeWorkerEmployeeItem({
+        employee: { id: empId, full_name: "Expat USD", join_date: "2025-01-01" },
+        empComps: [
+          {
+            employee_id: empId,
+            base_salary: 100_000,
+            pay_frequency: "monthly",
+            fixed_allowances: 0,
+            currency: "USD",
+            bpjs_kes_enrolled: true,
+            jht_enrolled: true,
+            jp_enrolled: true,
+            effective_from: "2025-01-01",
+            work_days: null,
+          },
+        ],
+        tax: { employee_id: empId, ptkp_status: "TK/0", has_npwp: true },
+        year: 2026,
+        month: 7,
+        runType: "monthly",
+        jkkRiskClassRaw: "low",
+        workweekDays: 5,
+        companyWorkDaysRaw: [1, 2, 3, 4, 5],
+        config,
+        overtimeEntries: [],
+        holidayDates: new Set(),
+        attendedDatesCount: 0,
+        bulkEarnings: buildWorkerBulkEarnings({ types: [], groupItems: [], assignments: [], manualRows: [] }),
+        claims: { taxableAmount: 0, nonTaxableAmount: 0 },
+        loanDeduction: 0,
+        manualDeduction: 0,
+        currencies,
+        exchangeRates: [{ base: "IDR", quote: "USD", rate: 0, effective_from: "2026-01-01" }],
+      }),
+    ).toThrow(/Invalid exchange rate/);
+  });
 });

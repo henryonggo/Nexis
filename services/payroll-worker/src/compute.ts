@@ -215,6 +215,9 @@ export function convertToIdr(
     throw new Error(`Missing exchange rate for ${currencyCode} -> IDR on or before ${effectiveDateStr}`);
   }
   const rate = Number(exRate.rate);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    throw new Error(`Invalid exchange rate (${exRate.rate}) for ${currencyCode} -> IDR`);
+  }
   const amountMajor = amountMinor / Math.pow(10, decimals);
   return Math.round(amountMajor * rate);
 }
@@ -233,7 +236,13 @@ export function convertFromIdr(
     .filter((r) => r.quote === currencyCode && r.base === "IDR" && r.effective_from <= effectiveDateStr)
     .sort((a, b) => b.effective_from.localeCompare(a.effective_from));
   const exRate = activeRates[0];
-  const rate = exRate ? Number(exRate.rate) : 1;
+  if (!exRate) {
+    throw new Error(`Missing exchange rate for ${currencyCode} -> IDR on or before ${effectiveDateStr}`);
+  }
+  const rate = Number(exRate.rate);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    throw new Error(`Invalid exchange rate (${exRate.rate}) for ${currencyCode} -> IDR`);
+  }
   const amountMajor = amountIdr / rate;
   return Math.round(amountMajor * Math.pow(10, decimals));
 }
@@ -565,6 +574,17 @@ export function computeWorkerEmployeeItem(args: {
     startDateStr,
   );
 
+  const payCurrencyTaxableEarnings =
+    taxableEarnings > 0
+      ? convertFromIdr(
+          taxableEarnings,
+          empCurrency,
+          args.currencies,
+          args.exchangeRates,
+          startDateStr,
+        )
+      : 0;
+
   return {
     ...result,
     baseSalary: baseSalaryInput,
@@ -582,7 +602,7 @@ export function computeWorkerEmployeeItem(args: {
     payCurrency: empCurrency,
     payCurrencyExchangeRate: activeRate,
     payCurrencyBaseSalary: Number(comp.base_salary),
-    payCurrencyAllowances: rawAllowances + taxableEarnings,
+    payCurrencyAllowances: rawAllowances + payCurrencyTaxableEarnings,
     payCurrencyNetPay,
   };
 }
