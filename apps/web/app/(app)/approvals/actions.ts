@@ -70,6 +70,7 @@ const cycleSchema = z.object({
   /** Resume: an approved approval_requests id, paired with its tool name. */
   resumeRequestId: z.string().uuid().optional().or(z.literal("")),
   resumeTool: z.string().optional().or(z.literal("")),
+  effort: z.enum(["low", "medium", "high"]).optional().or(z.literal("")),
 });
 
 /**
@@ -85,6 +86,7 @@ export async function runAgentCycle(
     instruction: formData.get("instruction"),
     resumeRequestId: formData.get("resumeRequestId") ?? "",
     resumeTool: formData.get("resumeTool") ?? "",
+    effort: formData.get("effort") ?? "",
   });
   if (!parsed.success) return { error: "Instruksi tidak valid." };
 
@@ -92,6 +94,7 @@ export async function runAgentCycle(
     parsed.data.resumeRequestId && parsed.data.resumeTool
       ? { [parsed.data.resumeTool]: parsed.data.resumeRequestId }
       : undefined;
+  const effort = parsed.data.effort ? parsed.data.effort : undefined;
 
   // Any throw (Anthropic 5xx, network, tool bug) must land in the panel's
   // error state, not Next's generic error page — the owner runs the dry run
@@ -101,6 +104,7 @@ export async function runAgentCycle(
     outcome = await runAgentCycleForActiveCompany({
       instruction: parsed.data.instruction,
       approvalTokens,
+      effort,
     });
   } catch (err) {
     console.error("runAgentCycle failed", err);

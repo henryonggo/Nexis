@@ -40,7 +40,10 @@ export default async function ApprovalsPage({
 }) {
   const active = await getActiveCompany();
   if (!active) return null;
-  const t = await getTranslations("approvals");
+  const [t, tPayroll] = await Promise.all([
+    getTranslations("approvals"),
+    getTranslations("payroll.newRun"),
+  ]);
   const isAdmin = isAdminRole(active.role);
 
   const supabase = createClient();
@@ -64,6 +67,9 @@ export default async function ApprovalsPage({
   const cycles = cycleData ?? [];
 
   const pending = requests.filter((r) => r.status === "pending" && new Date(r.expires_at) > now);
+  const approvedUnconsumed = requests.filter(
+    (r) => r.status === "approved" && new Date(r.expires_at) > now,
+  );
   const expiredPending = requests
     .filter((r) => r.status === "pending" && new Date(r.expires_at) <= now)
     .map((r) => ({ ...r, status: "expired" as const }));
@@ -86,14 +92,49 @@ export default async function ApprovalsPage({
       : undefined;
 
   const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" });
-  const periodLabel = new Intl.DateTimeFormat("id-ID", {
-    month: "long",
-    year: "numeric",
-  }).format(now);
+  const defaultYear = now.getUTCFullYear();
+  const defaultMonth = now.getUTCMonth() + 1;
+  const months = tPayroll.raw("months") as string[];
+
+  const activeStep: 1 | 2 | 3 =
+    approvedUnconsumed.length > 0 ? 3 : pending.length > 0 ? 2 : 1;
 
   return (
     <div className="space-y-6">
       <PageHeader icon={ICONS.approvals} title={t("title")} description={t("subtitle")} />
+
+      <ol
+        aria-label={t("steps.ariaLabel")}
+        className="grid gap-2 sm:grid-cols-3"
+      >
+        {(
+          [
+            { step: 1, title: t("steps.computeTitle"), desc: t("steps.computeDesc") },
+            { step: 2, title: t("steps.approveTitle"), desc: t("steps.approveDesc") },
+            { step: 3, title: t("steps.executeTitle"), desc: t("steps.executeDesc") },
+          ] as const
+        ).map((item) => {
+          const isCurrent = activeStep === item.step;
+          const isDone = activeStep > item.step;
+          return (
+            <li
+              key={item.step}
+              className={`rounded-lg border px-3.5 py-2.5 text-xs transition-colors ${
+                isCurrent
+                  ? "border-brand/50 bg-brand-050 text-ink"
+                  : isDone
+                    ? "border-success/30 bg-success/10 text-ink"
+                    : "border-border bg-surface text-muted"
+              }`}
+            >
+              <p className="font-semibold text-ink">
+                {item.step}. {item.title}
+              </p>
+              <p className="mt-0.5 text-muted">{item.desc}</p>
+            </li>
+          );
+        })}
+      </ol>
 
       {focusedPending && <Alert variant="info">{t("focusedRequest")}</Alert>}
       {focusedOther && (
@@ -104,19 +145,36 @@ export default async function ApprovalsPage({
 
       {isAdmin && (
         <AgentPanel
-          defaultInstruction={t("agent.defaultInstruction", { period: periodLabel })}
-          approvedRequests={requests
-            .filter((r) => r.status === "approved" && new Date(r.expires_at) > now)
-            .map((r) => ({
-              id: r.id,
-              toolName: r.tool_name,
-              summary: r.summary,
-              payload: r.payload,
-            }))}
+          defaultYear={defaultYear}
+          defaultMonth={defaultMonth}
+          months={months}
+          approvedRequests={approvedUnconsumed.map((r) => ({
+            id: r.id,
+            toolName: r.tool_name,
+            summary: r.summary,
+            payload: r.payload,
+          }))}
           labels={{
             title: t("agent.title"),
             description: t("agent.description"),
+            actionLabel: t("agent.actionLabel"),
+            monthLabel: t("agent.monthLabel"),
+            yearLabel: t("agent.yearLabel"),
+            presets: {
+              monthly: t("agent.presets.monthly"),
+              thr: t("agent.presets.thr"),
+              readiness: t("agent.presets.readiness"),
+              custom: t("agent.presets.custom"),
+            },
+            advancedSummary: t("agent.advancedSummary"),
             instructionLabel: t("agent.instructionLabel"),
+            effortLabel: t("agent.effortLabel"),
+            efforts: {
+              low: t("agent.efforts.low"),
+              medium: t("agent.efforts.medium"),
+              high: t("agent.efforts.high"),
+            },
+            manualFallback: t("agent.manualFallback"),
             run: t("agent.run"),
             running: t("agent.running"),
             resume: t("agent.resume"),

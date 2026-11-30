@@ -3,6 +3,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import {
   runPayrollCycle,
+  type CycleEffort,
   type CycleResult,
   type ModelClient,
 } from "@nexis/orchestrator";
@@ -22,6 +23,7 @@ import { isAdminRole } from "@/lib/roles";
 export async function runAgentCycleForActiveCompany(args: {
   instruction: string;
   approvalTokens?: Record<string, string>;
+  effort?: CycleEffort;
 }): Promise<{ error: string } | { result: CycleResult }> {
   const active = await getActiveCompany();
   if (!active) return { error: "Tidak ada perusahaan aktif." };
@@ -55,6 +57,7 @@ export async function runAgentCycleForActiveCompany(args: {
     },
     instruction: args.instruction,
     approvalTokens: args.approvalTokens,
+    effort: args.effort,
   });
 
   return { result };

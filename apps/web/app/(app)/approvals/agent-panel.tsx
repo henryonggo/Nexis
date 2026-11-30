@@ -1,23 +1,44 @@
 "use client";
 
+import { useState } from "react";
+import Link from "next/link";
 import { useFormState, useFormStatus } from "react-dom";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, fieldClasses } from "@/components/ui/input";
 import { Alert } from "@/components/ui/alert";
 import { runAgentCycle, type AgentCycleState } from "./actions";
 
 /**
- * The "run the agent" panel on the approval gate. One form starts a cycle;
- * approved-but-unconsumed requests get a resume form that re-invokes the tool
- * with the approval as its single-use token. Labels come from the server
- * component (next-intl stays server-side).
+ * The "run the agent" panel on the approval gate. Simple by default (pick
+ * workflow + period → 1 click), with progressive disclosure ("Opsi lanjutan")
+ * for full user control: custom instruction, reasoning effort, and direct link
+ * to the manual draft flow (/payroll/new).
  */
+
+export type AgentPreset = "monthly" | "thr" | "readiness" | "custom";
 
 export interface AgentPanelLabels {
   title: string;
   description: string;
+  actionLabel: string;
+  monthLabel: string;
+  yearLabel: string;
+  presets: {
+    monthly: string;
+    thr: string;
+    readiness: string;
+    custom: string;
+  };
+  advancedSummary: string;
   instructionLabel: string;
+  effortLabel: string;
+  efforts: {
+    low: string;
+    medium: string;
+    high: string;
+  };
+  manualFallback: string;
   run: string;
   running: string;
   resume: string;
@@ -34,6 +55,35 @@ export interface ApprovedRequestProp {
   toolName: string;
   summary: string | null;
   payload: unknown;
+}
+
+const MONTH_NAMES_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+] as const;
+
+function buildPresetInstruction(preset: AgentPreset, year: number, month: number): string {
+  const period = `${MONTH_NAMES_ID[month - 1] ?? `Bulan ${month}`} ${year}`;
+  switch (preset) {
+    case "monthly":
+      return `Jalankan siklus payroll bulanan ${period} (year=${year}, month=${month}): hitung seluruh karyawan aktif dengan compute_payroll_run, lalu usulkan pembuatan draf payroll.`;
+    case "thr":
+      return `Jalankan siklus THR ${period} (year=${year}, month=${month}, runType="thr"): hitung THR seluruh karyawan aktif, lalu usulkan pembuatan draf THR.`;
+    case "readiness":
+      return `Periksa kesiapan roster dan daftar run payroll untuk ${period} (year=${year}, month=${month}) menggunakan fetch_employee_roster dan compute_payroll_run tanpa membuat mutasi.`;
+    case "custom":
+      return `Jalankan siklus payroll ${period}: hitung seluruh karyawan, lalu usulkan pembuatan draf payroll.`;
+  }
 }
 
 function SubmitButton({
@@ -57,31 +107,146 @@ function SubmitButton({
 
 export function AgentPanel({
   labels,
-  defaultInstruction,
+  defaultYear,
+  defaultMonth,
+  months,
   approvedRequests,
 }: {
   labels: AgentPanelLabels;
-  defaultInstruction: string;
+  defaultYear: number;
+  defaultMonth: number;
+  months: string[];
   approvedRequests: ApprovedRequestProp[];
 }) {
   const [state, formAction] = useFormState<AgentCycleState, FormData>(runAgentCycle, {});
+  const [preset, setPreset] = useState<AgentPreset>("monthly");
+  const [month, setMonth] = useState<number>(defaultMonth);
+  const [year, setYear] = useState<number>(defaultYear);
+  const [effort, setEffort] = useState<"low" | "medium" | "high">("medium");
+  const [customInstruction, setCustomInstruction] = useState<string>(() =>
+    buildPresetInstruction("monthly", defaultYear, defaultMonth),
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const years = [defaultYear + 1, defaultYear, defaultYear - 1];
+  const instructionValue =
+    preset === "custom" ? customInstruction : buildPresetInstruction(preset, year, month);
+
+  const handlePresetChange = (next: AgentPreset) => {
+    setPreset(next);
+    if (next === "custom") {
+      setCustomInstruction(buildPresetInstruction(preset === "custom" ? "monthly" : preset, year, month));
+      setAdvancedOpen(true);
+    }
+  };
 
   return (
     <Card className="p-5">
-      <h2 className="text-sm font-semibold text-ink">{labels.title}</h2>
-      <p className="mt-1 text-sm text-muted">{labels.description}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-ink">{labels.title}</h2>
+          <p className="mt-1 text-sm text-muted">{labels.description}</p>
+        </div>
+        <Link
+          href="/payroll/new"
+          className="text-xs font-medium text-brand hover:underline"
+        >
+          {labels.manualFallback}
+        </Link>
+      </div>
 
-      <form action={formAction} className="mt-3 flex flex-wrap items-end gap-2">
-        <label className="min-w-64 flex-1">
-          <span className="text-xs text-muted">{labels.instructionLabel}</span>
-          <Input
-            name="instruction"
-            defaultValue={defaultInstruction}
-            className="mt-1"
-            maxLength={500}
-          />
-        </label>
-        <SubmitButton label={labels.run} pendingLabel={labels.running} />
+      <form action={formAction} className="mt-4 space-y-3">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="min-w-44 flex-1">
+            <span className="text-xs text-muted">{labels.actionLabel}</span>
+            <select
+              id="agent-preset"
+              value={preset}
+              onChange={(e) => handlePresetChange(e.target.value as AgentPreset)}
+              className={`${fieldClasses} mt-1`}
+            >
+              <option value="monthly">{labels.presets.monthly}</option>
+              <option value="thr">{labels.presets.thr}</option>
+              <option value="readiness">{labels.presets.readiness}</option>
+              <option value="custom">{labels.presets.custom}</option>
+            </select>
+          </label>
+
+          {preset !== "custom" && (
+            <>
+              <label className="w-40">
+                <span className="text-xs text-muted">{labels.monthLabel}</span>
+                <select
+                  id="agent-month"
+                  value={month}
+                  onChange={(e) => setMonth(Number(e.target.value))}
+                  className={`${fieldClasses} mt-1`}
+                >
+                  {months.map((label, idx) => (
+                    <option key={label} value={idx + 1}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="w-28">
+                <span className="text-xs text-muted">{labels.yearLabel}</span>
+                <select
+                  id="agent-year"
+                  value={year}
+                  onChange={(e) => setYear(Number(e.target.value))}
+                  className={`${fieldClasses} mt-1`}
+                >
+                  {years.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+
+          <SubmitButton label={labels.run} pendingLabel={labels.running} />
+        </div>
+
+        <details
+          open={advancedOpen}
+          onToggle={(e) => setAdvancedOpen((e.target as HTMLDetailsElement).open)}
+          className="rounded-md border border-border bg-surface-2/60 px-3 py-2"
+        >
+          <summary className="cursor-pointer text-xs font-medium text-muted hover:text-ink">
+            {labels.advancedSummary}
+          </summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            <label className="sm:col-span-2">
+              <span className="text-xs text-muted">{labels.instructionLabel}</span>
+              <Input
+                name="instruction"
+                value={instructionValue}
+                onChange={(e) => {
+                  setPreset("custom");
+                  setCustomInstruction(e.target.value);
+                }}
+                className="mt-1"
+                maxLength={1000}
+              />
+            </label>
+            <label>
+              <span className="text-xs text-muted">{labels.effortLabel}</span>
+              <select
+                name="effort"
+                value={effort}
+                onChange={(e) => setEffort(e.target.value as "low" | "medium" | "high")}
+                className={`${fieldClasses} mt-1`}
+              >
+                <option value="low">{labels.efforts.low}</option>
+                <option value="medium">{labels.efforts.medium}</option>
+                <option value="high">{labels.efforts.high}</option>
+              </select>
+            </label>
+          </div>
+        </details>
       </form>
 
       {approvedRequests.length > 0 && (
@@ -100,6 +265,7 @@ export function AgentPanel({
                 </div>
                 <input type="hidden" name="resumeRequestId" value={req.id} />
                 <input type="hidden" name="resumeTool" value={req.toolName} />
+                <input type="hidden" name="effort" value={effort} />
                 <input
                   type="hidden"
                   name="instruction"

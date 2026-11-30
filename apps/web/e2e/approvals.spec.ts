@@ -29,12 +29,30 @@ test.describe("approvals — admin queue", () => {
   test.skip(!hasAuth, "set E2E_STORAGE_STATE to a signed-in owner/admin session to run");
   test.use({ storageState });
 
-  test("admin can open the approval queue", async ({ page }) => {
+  test("admin can open the approval queue with guided controls and advanced options", async ({
+    page,
+  }) => {
     await page.goto("/approvals");
     await expect(page.getByRole("heading", { name: "Persetujuan Agen" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Menunggu persetujuan", exact: true }),
     ).toBeVisible();
+
+    // 3-step workflow stepper + simple guided period/action controls.
+    await expect(page.getByText("1. Hitung & usulkan")).toBeVisible();
+    await expect(page.locator("#agent-preset")).toBeVisible();
+    await expect(page.locator("#agent-month")).toBeVisible();
+    await expect(page.locator("#agent-year")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Atau buat draf manual →" })).toHaveAttribute(
+      "href",
+      "/payroll/new",
+    );
+
+    // Progressive disclosure: advanced options (custom instruction + effort) stay collapsed
+    // until opened or "Instruksi kustom" is picked.
+    await page.getByText("Opsi lanjutan (instruksi & tingkat analisis)").click();
+    await expect(page.locator('input[name="instruction"]')).toBeVisible();
+    await expect(page.locator('select[name="effort"]')).toBeVisible();
   });
 
   // NEXT-7 piece 1: pending cards lead with a readable line (period in

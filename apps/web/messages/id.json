@@ -758,6 +758,7 @@
     "title": "Penggajian",
     "subtitle": "Jalankan dan tinjau payroll bulanan {name}.",
     "runPayroll": "Jalankan payroll",
+    "runWithAgent": "Jalankan via agen",
     "runFirst": "Jalankan yang pertama",
     "newRun": {
       "title": "Jalankan payroll",
@@ -1257,11 +1258,37 @@
       "consumed": "Dieksekusi",
       "expired": "Kedaluwarsa"
     },
+    "steps": {
+      "ariaLabel": "Tahapan siklus payroll",
+      "computeTitle": "Hitung & usulkan",
+      "computeDesc": "Agen menghitung BPJS & PPh 21 lalu membuka usulan.",
+      "approveTitle": "Tinjau & setujui",
+      "approveDesc": "Pemilik memeriksa angka dan menyetujui atau menolak.",
+      "executeTitle": "Eksekusi & bayar",
+      "executeDesc": "Lanjutkan siklus untuk membuat draf & memproses slip."
+    },
     "agent": {
       "title": "Agen Payroll",
-      "description": "Jalankan siklus payroll melalui agen. Agen menghitung dulu, mengusulkan mutasi untuk disetujui di halaman ini, dan berhenti jika ada data yang kurang.",
+      "description": "Pilih jenis proses dan periode di bawah — agen menghitung dulu, mengusulkan mutasi untuk disetujui, dan berhenti jika ada data kurang.",
       "defaultInstruction": "Jalankan siklus payroll {period}: hitung seluruh karyawan, lalu usulkan pembuatan draf payroll.",
+      "actionLabel": "Aksi",
+      "monthLabel": "Bulan",
+      "yearLabel": "Tahun",
+      "presets": {
+        "monthly": "Gaji bulanan",
+        "thr": "THR (Tunjangan Hari Raya)",
+        "readiness": "Cek kesiapan roster",
+        "custom": "Instruksi kustom"
+      },
+      "advancedSummary": "Opsi lanjutan (instruksi & tingkat analisis)",
       "instructionLabel": "Instruksi",
+      "effortLabel": "Tingkat analisis",
+      "efforts": {
+        "low": "Cepat (ringan)",
+        "medium": "Seimbang (bawaan)",
+        "high": "Mendalam (ketat)"
+      },
+      "manualFallback": "Atau buat draf manual →",
       "run": "Jalankan agen",
       "running": "Agen sedang bekerja…",
       "resume": "Lanjutkan siklus",

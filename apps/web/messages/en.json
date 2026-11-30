@@ -758,6 +758,7 @@
     "title": "Payroll",
     "subtitle": "Run and review monthly payroll for {name}.",
     "runPayroll": "Run payroll",
+    "runWithAgent": "Run via agent",
     "runFirst": "Run your first one",
     "newRun": {
       "title": "Run payroll",
@@ -1257,11 +1258,37 @@
       "consumed": "Executed",
       "expired": "Expired"
     },
+    "steps": {
+      "ariaLabel": "Payroll workflow steps",
+      "computeTitle": "Compute & propose",
+      "computeDesc": "Agent calculates BPJS & PPh 21 and opens a proposal.",
+      "approveTitle": "Review & approve",
+      "approveDesc": "Owner verifies the figures and approves or rejects.",
+      "executeTitle": "Execute & pay",
+      "executeDesc": "Resume the cycle to create the draft and generate slips."
+    },
     "agent": {
       "title": "Payroll Agent",
-      "description": "Run the payroll cycle through the agent. It computes first, proposes mutations for approval on this page, and stops when data is missing.",
+      "description": "Pick an action and period below — the agent computes first, proposes mutations for your approval, and stops if data is missing.",
       "defaultInstruction": "Run the {period} payroll cycle: compute every employee, then propose creating the payroll draft.",
+      "actionLabel": "Action",
+      "monthLabel": "Month",
+      "yearLabel": "Year",
+      "presets": {
+        "monthly": "Monthly salary",
+        "thr": "THR (holiday bonus)",
+        "readiness": "Check roster readiness",
+        "custom": "Custom instruction"
+      },
+      "advancedSummary": "Advanced options (instruction & analysis depth)",
       "instructionLabel": "Instruction",
+      "effortLabel": "Analysis depth",
+      "efforts": {
+        "low": "Fast (light)",
+        "medium": "Balanced (default)",
+        "high": "Deep (thorough)"
+      },
+      "manualFallback": "Or create a draft manually →",
       "run": "Run agent",
       "running": "Agent is working…",
       "resume": "Resume cycle",
