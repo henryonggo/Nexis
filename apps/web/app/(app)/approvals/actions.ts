@@ -62,7 +62,10 @@ export async function decideApprovalRequest(formData: FormData): Promise<void> {
 /** Serializable slice of a CycleResult for the client panel. */
 export interface AgentCycleState {
   error?: string;
-  result?: Pick<CycleResult, "status" | "finalText" | "halts" | "pendingApprovals" | "auditGaps">;
+  result?: Pick<
+    CycleResult,
+    "status" | "finalText" | "halts" | "pendingApprovals" | "auditGaps" | "notificationGaps"
+  >;
 }
 
 const cycleSchema = z.object({
@@ -71,6 +74,7 @@ const cycleSchema = z.object({
   resumeRequestId: z.string().uuid().optional().or(z.literal("")),
   resumeTool: z.string().optional().or(z.literal("")),
   effort: z.enum(["low", "medium", "high"]).optional().or(z.literal("")),
+  notifyApprovers: z.enum(["true", "false"]).optional().or(z.literal("")),
 });
 
 /**
@@ -87,6 +91,7 @@ export async function runAgentCycle(
     resumeRequestId: formData.get("resumeRequestId") ?? "",
     resumeTool: formData.get("resumeTool") ?? "",
     effort: formData.get("effort") ?? "",
+    notifyApprovers: formData.get("notifyApprovers") ?? "",
   });
   if (!parsed.success) return { error: "Instruksi tidak valid." };
 
@@ -95,6 +100,7 @@ export async function runAgentCycle(
       ? { [parsed.data.resumeTool]: parsed.data.resumeRequestId }
       : undefined;
   const effort = parsed.data.effort ? parsed.data.effort : undefined;
+  const notifyApprovers = parsed.data.notifyApprovers !== "false";
 
   // Any throw (Anthropic 5xx, network, tool bug) must land in the panel's
   // error state, not Next's generic error page — the owner runs the dry run
@@ -105,6 +111,7 @@ export async function runAgentCycle(
       instruction: parsed.data.instruction,
       approvalTokens,
       effort,
+      notifyApprovers,
     });
   } catch (err) {
     console.error("runAgentCycle failed", err);
@@ -117,6 +124,6 @@ export async function runAgentCycle(
   revalidatePath("/approvals");
   revalidatePath("/payroll");
   revalidatePath("/dashboard");
-  const { status, finalText, halts, pendingApprovals, auditGaps } = outcome.result;
-  return { result: { status, finalText, halts, pendingApprovals, auditGaps } };
+  const { status, finalText, halts, pendingApprovals, auditGaps, notificationGaps } = outcome.result;
+  return { result: { status, finalText, halts, pendingApprovals, auditGaps, notificationGaps } };
 }

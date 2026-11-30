@@ -1306,7 +1306,10 @@
       "haltsHeading": "Needs completion",
       "approvalsHeading": "Proposals awaiting approval",
       "auditGapsHeading": "Actions not recorded in the audit trail",
-      "auditGapsDescription": "The agent carried out these actions, but writing them to audit_logs failed — the action still happened even though it wasn't logged. Review manually before proceeding."
+      "auditGapsDescription": "The agent carried out these actions, but writing them to audit_logs failed — the action still happened even though it wasn't logged. Review manually before proceeding.",
+      "notifyApproversLabel": "Send email/WhatsApp alert to owners when a new approval is proposed",
+      "notificationGapsHeading": "Off-web notification failed to send",
+      "notificationGapsDescription": "The approval request is safely saved in the queue below, but sending the email/WhatsApp digest failed. You can still approve directly on this page."
     }
   },
   "superadmin": {

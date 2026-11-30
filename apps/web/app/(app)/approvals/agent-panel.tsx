@@ -48,6 +48,9 @@ export interface AgentPanelLabels {
   approvalsHeading: string;
   auditGapsHeading: string;
   auditGapsDescription: string;
+  notifyApproversLabel: string;
+  notificationGapsHeading: string;
+  notificationGapsDescription: string;
 }
 
 export interface ApprovedRequestProp {
@@ -123,6 +126,7 @@ export function AgentPanel({
   const [month, setMonth] = useState<number>(defaultMonth);
   const [year, setYear] = useState<number>(defaultYear);
   const [effort, setEffort] = useState<"low" | "medium" | "high">("medium");
+  const [notifyApprovers, setNotifyApprovers] = useState<boolean>(true);
   const [customInstruction, setCustomInstruction] = useState<string>(() =>
     buildPresetInstruction("monthly", defaultYear, defaultMonth),
   );
@@ -156,6 +160,7 @@ export function AgentPanel({
       </div>
 
       <form action={formAction} className="mt-4 space-y-3">
+        <input type="hidden" name="notifyApprovers" value={notifyApprovers ? "true" : "false"} />
         <div className="flex flex-wrap items-end gap-3">
           <label className="min-w-44 flex-1">
             <span className="text-xs text-muted">{labels.actionLabel}</span>
@@ -245,6 +250,16 @@ export function AgentPanel({
                 <option value="high">{labels.efforts.high}</option>
               </select>
             </label>
+            <label className="flex items-center gap-2 sm:col-span-3">
+              <input
+                type="checkbox"
+                id="agent-notify-approvers"
+                checked={notifyApprovers}
+                onChange={(e) => setNotifyApprovers(e.target.checked)}
+                className="h-4 w-4 rounded border-border accent-brand"
+              />
+              <span className="text-xs text-ink">{labels.notifyApproversLabel}</span>
+            </label>
           </div>
         </details>
       </form>
@@ -266,6 +281,11 @@ export function AgentPanel({
                 <input type="hidden" name="resumeRequestId" value={req.id} />
                 <input type="hidden" name="resumeTool" value={req.toolName} />
                 <input type="hidden" name="effort" value={effort} />
+                <input
+                  type="hidden"
+                  name="notifyApprovers"
+                  value={notifyApprovers ? "true" : "false"}
+                />
                 <input
                   type="hidden"
                   name="instruction"
@@ -330,6 +350,19 @@ export function AgentPanel({
                 {state.result.auditGaps.map((g, i) => (
                   <li key={`${g.tool}-${i}`}>
                     <span className="font-mono">{g.tool}</span>: {g.error}
+                  </li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          {state.result.notificationGaps.length > 0 && (
+            <Alert variant="warning">
+              <p className="font-semibold">{labels.notificationGapsHeading}</p>
+              <p className="mt-1 text-xs">{labels.notificationGapsDescription}</p>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+                {state.result.notificationGaps.map((g, i) => (
+                  <li key={`${g.requestId}-${i}`}>
+                    <span className="font-mono">{g.requestId.slice(0, 8)}…</span>: {g.error}
                   </li>
                 ))}
               </ul>

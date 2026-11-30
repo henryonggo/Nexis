@@ -52,7 +52,239 @@ serve(async (req) => {
       whatsappTemplate,
       whatsappComponents,
       leaveRequestId,
+      approvalRequestId,
     } = payload;
+
+    // 0. Off-web approval digest path (ADR 0005 Option A):
+    //    Notify company owner/admins via email + opt-in WhatsApp + push with a
+    //    deep link to /approvals?request=<id>. Content and recipients are derived
+    //    strictly from the database; caller must be a privileged service or an
+    //    owner/admin of that company.
+    if (event === "approval_requested") {
+      if (!approvalRequestId || typeof approvalRequestId !== "string") {
+        return new Response(
+          JSON.stringify({ error: "approvalRequestId is required for approval_requested event" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+
+      const authHeader = req.headers.get("Authorization") || "";
+      const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!bearerToken) {
+        return new Response(JSON.stringify({ error: "Missing Authorization header." }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const isPrivilegedServiceCaller =
+        bearerToken === supabaseServiceKey ||
+        (notificationSecret.length > 0 && bearerToken === notificationSecret);
+
+      const { data: approvalReq, error: reqErr } = await supabaseClient
+        .from("approval_requests")
+        .select("id, company_id, tool_name, summary, status, created_at, expires_at")
+        .eq("id", approvalRequestId)
+        .single();
+
+      if (reqErr || !approvalReq) {
+        return new Response(JSON.stringify({ error: "Approval request not found" }), {
+          status: 404,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      if (!isPrivilegedServiceCaller) {
+        const { data: callerAuth, error: callerErr } = await supabaseClient.auth.getUser(bearerToken);
+        if (callerErr || !callerAuth?.user) {
+          return new Response(JSON.stringify({ error: "Invalid or expired user token." }), {
+            status: 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const { count: adminMatch } = await supabaseClient
+          .from("company_members")
+          .select("user_id", { count: "exact", head: true })
+          .eq("company_id", approvalReq.company_id)
+          .eq("user_id", callerAuth.user.id)
+          .in("role", ["owner", "admin"]);
+
+        if ((adminMatch ?? 0) === 0) {
+          return new Response(JSON.stringify({ error: "Forbidden approval notification target." }), {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+
+      const nowMs = Date.now();
+      const ageMs = nowMs - new Date(approvalReq.created_at).getTime();
+      const isExpired = new Date(approvalReq.expires_at).getTime() <= nowMs;
+      if (approvalReq.status !== "pending" || isExpired || ageMs > 15 * 60 * 1000) {
+        return new Response(
+          JSON.stringify({ error: "Approval request is no longer eligible for initial notification" }),
+          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+
+      const [{ data: companyRow }, { data: adminMembers }] = await Promise.all([
+        supabaseClient
+          .from("companies")
+          .select("name")
+          .eq("id", approvalReq.company_id)
+          .maybeSingle(),
+        supabaseClient
+          .from("company_members")
+          .select("user_id")
+          .eq("company_id", approvalReq.company_id)
+          .in("role", ["owner", "admin"]),
+      ]);
+
+      const recipientUserIds = (adminMembers ?? [])
+        .map((m: any) => m.user_id as string)
+        .filter(Boolean);
+
+      if (recipientUserIds.length === 0) {
+        return new Response(JSON.stringify({ success: true, skipped: "no_recipients" }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const companyNameRaw = companyRow?.name || "Perusahaan Anda";
+      const summaryRaw = approvalReq.summary || `Usulan aksi agen: ${approvalReq.tool_name}`;
+      const appBaseUrl = (Deno.env.get("APP_BASE_URL") || "https://nexishr.vercel.app").replace(
+        /\/+$/,
+        "",
+      );
+      const deepLink = `${appBaseUrl}/approvals?request=${encodeURIComponent(approvalRequestId)}`;
+
+      const notificationTitle = `Persetujuan Nexis — ${companyNameRaw}`;
+      const notificationBody = `${summaryRaw}. Tinjau dan setujui di Nexis.`;
+
+      // Expo push
+      const { data: tokens } = await supabaseClient
+        .from("expo_push_tokens")
+        .select("token")
+        .in("user_id", recipientUserIds);
+      const pushTokens = tokens?.map((t: any) => t.token) || [];
+      let pushResult = null;
+      if (pushTokens.length > 0) {
+        const messages = pushTokens.map((token: string) => ({
+          to: token,
+          sound: "default",
+          title: notificationTitle,
+          body: notificationBody,
+          data: { event: "approval_requested", approvalRequestId, url: deepLink },
+        }));
+        const pushResponse = await fetch("https://exp.host/--/api/v2/push/send", {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Accept-encoding": "gzip, deflate",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(messages),
+        });
+        pushResult = await pushResponse.json();
+      }
+
+      // Email via Resend
+      const resendApiKey = Deno.env.get("RESEND_API_KEY");
+      const emailFrom = Deno.env.get("EMAIL_FROM") || "Nexis <onboarding@resend.dev>";
+      const emailResults: unknown[] = [];
+      if (resendApiKey) {
+        const recipientEmails: string[] = [];
+        for (const rId of recipientUserIds) {
+          const { data: uData, error: uErr } = await supabaseClient.auth.admin.getUserById(rId);
+          if (!uErr && uData?.user?.email) recipientEmails.push(uData.user.email);
+        }
+        if (recipientEmails.length > 0) {
+          const safeCompany = escapeHtml(companyNameRaw);
+          const safeSummary = escapeHtml(summaryRaw);
+          const safeTool = escapeHtml(approvalReq.tool_name);
+          const safeLink = escapeHtml(deepLink);
+          const emailResponse = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from: emailFrom,
+              to: recipientEmails,
+              subject: `Persetujuan diperlukan: ${summaryRaw}`,
+              html: `
+                <p>Halo,</p>
+                <p>Agen payroll Nexis untuk <strong>${safeCompany}</strong> mengusulkan aksi baru yang memerlukan persetujuan Anda:</p>
+                <p><strong>${safeSummary}</strong> (<code>${safeTool}</code>)</p>
+                <p><a href="${safeLink}" style="display:inline-block;padding:10px 16px;background:#4F46E5;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">Tinjau &amp; Setujui di Nexis</a></p>
+                <p style="font-size:12px;color:#64748B;">Demi keamanan, keputusan persetujuan hanya dapat dilakukan setelah Anda masuk ke akun Nexis Anda.</p>
+              `,
+            }),
+          });
+          emailResults.push(await emailResponse.json());
+        }
+      }
+
+      // WhatsApp (opt-in aware per recipient)
+      const whatsappToken = Deno.env.get("WHATSAPP_TOKEN");
+      const whatsappPhoneId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
+      const whatsappResults: unknown[] = [];
+      if (whatsappToken && whatsappPhoneId) {
+        const { data: profiles } = await supabaseClient
+          .from("profiles")
+          .select("id, phone, whatsapp_opt_in")
+          .in("id", recipientUserIds);
+        for (const prof of profiles ?? []) {
+          if (!prof.whatsapp_opt_in || !prof.phone) continue;
+          const formattedPhone = normalizePhone(prof.phone);
+          if (!formattedPhone) continue;
+          const waResponse = await fetch(
+            `https://graph.facebook.com/v19.0/${whatsappPhoneId}/messages`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${whatsappToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                messaging_product: "whatsapp",
+                to: formattedPhone,
+                type: "template",
+                template: {
+                  name: "generic_notification",
+                  language: { code: "id" },
+                  components: [
+                    {
+                      type: "body",
+                      parameters: [
+                        { type: "text", text: notificationTitle },
+                        { type: "text", text: `${summaryRaw}. Tinjau di: ${deepLink}` },
+                      ],
+                    },
+                  ],
+                },
+              }),
+            },
+          );
+          whatsappResults.push(await waResponse.json());
+        }
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          event: "approval_requested",
+          recipientsProcessed: recipientUserIds.length,
+          pushTokensFound: pushTokens.length,
+          pushResult,
+          emailResults,
+          whatsappResults,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
 
     // 1. Database-trigger batch path (`leave_submitted` via pg_net):
     //    Derive recipients and content strictly from the database (never trust

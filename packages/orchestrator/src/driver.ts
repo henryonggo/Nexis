@@ -161,6 +161,7 @@ export async function runPayrollCycle(options: CycleOptions): Promise<CycleResul
   const halts: HaltReason[] = [];
   const pendingApprovals: CycleResult["pendingApprovals"] = [];
   const auditGaps: CycleResult["auditGaps"] = [];
+  const notificationGaps: CycleResult["notificationGaps"] = [];
   let finalText = "";
   // Set exactly once, on the single path that ends the cycle below; null
   // means "still running" so the post-loop fallback (maxTurns exhausted)
@@ -365,6 +366,34 @@ export async function runPayrollCycle(options: CycleOptions): Promise<CycleResul
                 requestId: request.requestId,
                 summary,
               });
+              // Best-effort off-web digest (ADR 0005): notify only when a NEW
+              // pending request is opened (never double-notify reused rows) and
+              // never gate or fail the cycle on notification errors.
+              if (!pending && toolContext.effects?.notifyApprovalRequested) {
+                try {
+                  const notifyRes = await toolContext.effects.notifyApprovalRequested({
+                    requestId: request.requestId,
+                    toolName: call.name,
+                    summary,
+                  });
+                  if (!notifyRes.ok) {
+                    notificationGaps.push({ requestId: request.requestId, error: notifyRes.error });
+                    emit({
+                      type: "notification_failed",
+                      requestId: request.requestId,
+                      error: notifyRes.error,
+                    });
+                  }
+                } catch (err) {
+                  const message = err instanceof Error ? err.message : "unknown notification error";
+                  notificationGaps.push({ requestId: request.requestId, error: message });
+                  emit({
+                    type: "notification_failed",
+                    requestId: request.requestId,
+                    error: message,
+                  });
+                }
+              }
               toolResults.push({
                 type: "tool_result",
                 tool_use_id: call.id,
@@ -449,5 +478,5 @@ export async function runPayrollCycle(options: CycleOptions): Promise<CycleResul
     });
   }
 
-  return { status, finalText, events, halts, pendingApprovals, recorded, auditGaps };
+  return { status, finalText, events, halts, pendingApprovals, recorded, auditGaps, notificationGaps };
 }

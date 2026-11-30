@@ -48,11 +48,12 @@ test.describe("approvals — admin queue", () => {
       "/payroll/new",
     );
 
-    // Progressive disclosure: advanced options (custom instruction + effort) stay collapsed
-    // until opened or "Instruksi kustom" is picked.
+    // Progressive disclosure: advanced options (custom instruction + effort + digest toggle)
+    // stay collapsed until opened or "Instruksi kustom" is picked.
     await page.getByText("Opsi lanjutan (instruksi & tingkat analisis)").click();
     await expect(page.locator('input[name="instruction"]')).toBeVisible();
     await expect(page.locator('select[name="effort"]')).toBeVisible();
+    await expect(page.locator("#agent-notify-approvers")).toBeChecked();
   });
 
   // NEXT-7 piece 1: pending cards lead with a readable line (period in

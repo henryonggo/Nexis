@@ -191,6 +191,9 @@ export default async function ApprovalsPage({
             approvalsHeading: t("agent.approvalsHeading"),
             auditGapsHeading: t("agent.auditGapsHeading"),
             auditGapsDescription: t("agent.auditGapsDescription"),
+            notifyApproversLabel: t("agent.notifyApproversLabel"),
+            notificationGapsHeading: t("agent.notificationGapsHeading"),
+            notificationGapsDescription: t("agent.notificationGapsDescription"),
           }}
         />
       )}

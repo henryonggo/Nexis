@@ -111,15 +111,14 @@ list — do not burn the week the log was meant to steer.
    approval-gated tool takes `{year,month}` or `{runId}`, so no payload
    carries money; `formatRupiah` stays a fallback for a future money field.
    (app-engineer, 2026-07-20)
-8. **WhatsApp/email approval digest** — the pivot's v0 alternative surface.
-   ✔ **ADR 0005 written** (2026-07-29): notify off-web via the existing
-   `send-notification` (email + WhatsApp, opt-in-aware) with a deep link to
-   the `/approvals` gate; the authenticated owner still decides (in-message
-   approve/magic-link deferred — it trades away the "authenticated owner
-   decides" property). **Implementation still gated on the failure log** —
-   ships only if the dry/live runs show the owner stalls waiting on the web
-   gate. Then: fire the notification at `createApprovalRequest`, honor
-   `?request=<id>` on `/approvals`. (orchestrator → then domain + app)
+8. ✔ **WhatsApp/email approval digest** — the pivot's v0 alternative surface
+   (**ADR 0005 Option A** implemented): `send-notification` handles DB-verified
+   `event: "approval_requested"` (email + opt-in WhatsApp + push) with deep link
+   `/approvals?request=<id>` (authenticated owner still decides on-web);
+   orchestrator fires `notifyApprovalRequested` best-effort on newly opened
+   approval requests (never double-notifies, never gates cycles, surfaces
+   `notificationGaps`), with a per-cycle opt-out checkbox under `/approvals`
+   "Opsi lanjutan". (orchestrator + domain + app)
 
 9. ◐ **Nexis Lite schema cut** (ADR 0007) — owner approved 2026-10-29.
    ✔ Migration `20261029120000_nexis_lite_schema_cut` (with a data-loss guard
@@ -187,8 +186,8 @@ could merge silently.
 A workflow ships when it has: typed tools with structured halts, the
 approval gate, an ADR if it changes architecture, and a failure-log feed.
 
-- December reconciliation as an agent tool (new halt semantics; engine ready).
-- THR run via agent. BPJS submission-prep tool.
+- ✔ December reconciliation as an agent tool (strict `unfinalized_ytd_runs` / `missing_annual_tax_config` halts, 1-Rp parity with payroll-worker).
+- ✔ THR run via agent (`runType: "thr"`, strict `missing_join_date` halt, PP 36/2021 tenure proration, 1-Rp worker parity). BPJS submission-prep tool still open.
 - Second customer → multi-company orchestration, per-company scheduling
   (cron'd cycles proposing drafts automatically).
 - Un-freeze decisions: each frozen surface is revived only when a paying

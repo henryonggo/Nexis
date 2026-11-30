@@ -1306,7 +1306,10 @@
       "haltsHeading": "Perlu dilengkapi",
       "approvalsHeading": "Usulan menunggu persetujuan",
       "auditGapsHeading": "Tindakan tidak tercatat di jejak audit",
-      "auditGapsDescription": "Agen menjalankan tindakan ini, tetapi pencatatannya ke audit_logs gagal — tindakan tetap terjadi meski tidak tercatat. Periksa manual sebelum melanjutkan."
+      "auditGapsDescription": "Agen menjalankan tindakan ini, tetapi pencatatannya ke audit_logs gagal — tindakan tetap terjadi meski tidak tercatat. Periksa manual sebelum melanjutkan.",
+      "notifyApproversLabel": "Kirim notifikasi email/WhatsApp ke pemilik saat ada usulan persetujuan baru",
+      "notificationGapsHeading": "Notifikasi off-web gagal terkirim",
+      "notificationGapsDescription": "Usulan persetujuan tetap tersimpan di antrean di bawah, tetapi pengiriman email/WhatsApp gagal. Anda tetap dapat menyetujui langsung di halaman ini."
     }
   },
   "superadmin": {
