@@ -7,10 +7,14 @@ GCP_REGION=${GCP_REGION:-"asia-southeast1"}
 SERVICE_NAME="nexis-payroll-worker"
 QUEUE_NAME="nexis-payroll"
 MODE=${MODE:-"beta"} # "beta" or "prod"
+MEMORY=${MEMORY:-"512Mi"}
+TIMEOUT=${TIMEOUT:-"300"}
 
-# Supabase details (can be pre-configured or passed in env)
+# Supabase & auth details (can be pre-configured or passed in env)
 SUPABASE_URL=${SUPABASE_URL:-""}
 SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY:-""}
+PAYROLL_WORKER_TOKEN=${PAYROLL_WORKER_TOKEN:-""}
+GENERATED_TOKEN="false"
 
 echo "=========================================================="
 echo " Nexis Payroll Worker Deployment Script ($MODE mode)"
@@ -28,6 +32,11 @@ if ! command -v gcloud &> /dev/null; then
     exit 1
 fi
 
+if [ "$MODE" != "beta" ] && [ "$MODE" != "prod" ]; then
+    echo "❌ Error: MODE must be 'beta' or 'prod' (got '$MODE')."
+    exit 1
+fi
+
 # Ensure Supabase URL is set
 if [ -z "$SUPABASE_URL" ]; then
     echo "❓ Enter your NEXT_PUBLIC_SUPABASE_URL:"
@@ -41,6 +50,20 @@ if [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
     echo ""
 fi
 
+# In beta mode (--allow-unauthenticated), ALWAYS enforce a bearer token so
+# /process and /process-report are never exposed publicly without auth.
+if [ "$MODE" = "beta" ] && [ -z "$PAYROLL_WORKER_TOKEN" ]; then
+    if command -v openssl &> /dev/null; then
+        PAYROLL_WORKER_TOKEN="$(openssl rand -hex 32)"
+        GENERATED_TOKEN="true"
+        echo "🔐 Generated a new 32-byte PAYROLL_WORKER_TOKEN for beta mode."
+    else
+        echo "❓ Enter your PAYROLL_WORKER_TOKEN (required for beta mode):"
+        read -r -s PAYROLL_WORKER_TOKEN
+        echo ""
+    fi
+fi
+
 # Validate credentials
 echo "🔑 Checking Google Cloud authentication..."
 CURRENT_PROJECT=$(gcloud config get-value project 2>/dev/null || echo "")
@@ -49,10 +72,26 @@ if [ "$CURRENT_PROJECT" != "$GCP_PROJECT_ID" ]; then
     gcloud config set project "$GCP_PROJECT_ID"
 fi
 
+PROJECT_NUMBER=$(gcloud projects describe "$GCP_PROJECT_ID" --format="value(projectNumber)")
+RUN_SA="$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
+
+upsert_secret() {
+    local secret_name="$1"
+    local secret_value="$2"
+    echo "🤫 Configuring Secret Manager secret '$secret_name'..."
+    if ! gcloud secrets describe "$secret_name" &>/dev/null; then
+        gcloud secrets create "$secret_name" --replication-policy="automatic"
+    fi
+    printf '%s' "$secret_value" | gcloud secrets versions add "$secret_name" --data-file=- --quiet
+    gcloud secrets add-iam-policy-binding "$secret_name" \
+      --member="serviceAccount:$RUN_SA" \
+      --role="roles/secretmanager.secretAccessor" \
+      --quiet >/dev/null
+}
+
 IMAGE_TAG="$GCP_REGION-docker.pkg.dev/$GCP_PROJECT_ID/nexis-repo/payroll-worker:latest"
 
 # 1. Build the Docker container (must run from monorepo root)
-# Locate monorepo root (where Dockerfile resides)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -77,65 +116,71 @@ gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
 echo "🚀 Pushing image to Artifact Registry..."
 docker push "$IMAGE_TAG"
 
+# Always store SUPABASE_SERVICE_ROLE_KEY in Secret Manager (never plaintext env vars)
+upsert_secret "SUPABASE_SERVICE_ROLE_KEY" "$SUPABASE_SERVICE_ROLE_KEY"
+SECRETS_ARG="SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest"
+
+if [ -n "$PAYROLL_WORKER_TOKEN" ]; then
+    upsert_secret "PAYROLL_WORKER_TOKEN" "$PAYROLL_WORKER_TOKEN"
+    SECRETS_ARG="${SECRETS_ARG},PAYROLL_WORKER_TOKEN=PAYROLL_WORKER_TOKEN:latest"
+fi
+
 if [ "$MODE" = "beta" ]; then
-    echo "🌐 Deploying to Cloud Run in BETA mode (Public access)..."
+    echo "🌐 Deploying to Cloud Run in BETA mode (Direct POST + Bearer Token)..."
     gcloud run deploy "$SERVICE_NAME" \
       --image="$IMAGE_TAG" \
       --platform="managed" \
       --region="$GCP_REGION" \
-      --set-env-vars="NEXT_PUBLIC_SUPABASE_URL=$SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY" \
+      --memory="$MEMORY" \
+      --timeout="$TIMEOUT" \
+      --set-env-vars="NEXT_PUBLIC_SUPABASE_URL=$SUPABASE_URL" \
+      --set-secrets="$SECRETS_ARG" \
       --allow-unauthenticated
 
-    # Get Cloud Run URL
     RUN_URL=$(gcloud run services describe "$SERVICE_NAME" --platform="managed" --region="$GCP_REGION" --format="value(status.url)")
-    
+
+    echo "🩺 Verifying /healthz on $RUN_URL..."
+    if ! curl -fsS "$RUN_URL/healthz" >/dev/null; then
+        echo "❌ Health check failed! Inspect Cloud Run logs:"
+        echo "   gcloud run services logs read $SERVICE_NAME --region=$GCP_REGION --limit=50"
+        exit 1
+    fi
+    echo "✅ /healthz returned 200 OK."
+
     echo "=========================================================="
     echo " ✅ Deployment Completed Successfully!"
-    echo " Mode: BETA (Public)"
+    echo " Mode: BETA (Direct POST + Bearer Token)"
     echo " Cloud Run URL: $RUN_URL"
     echo "=========================================================="
     echo "👉 Action Required on Vercel:"
-    echo "1. Set the following environment variable on Vercel:"
-    echo "   PAYROLL_WORKER_URL = $RUN_URL"
-    echo "2. Ensure the other 4 vars are UNSET (so Vercel uses direct-POST fallback):"
+    echo "1. Set the following environment variables on Vercel:"
+    echo "   PAYROLL_WORKER_URL   = $RUN_URL"
+    if [ "$GENERATED_TOKEN" = "true" ]; then
+        echo "   PAYROLL_WORKER_TOKEN = $PAYROLL_WORKER_TOKEN"
+        echo "   (Save this token now — it was auto-generated and stored in Secret Manager.)"
+    else
+        echo "   PAYROLL_WORKER_TOKEN = <the matching token you supplied>"
+    fi
+    echo "2. Ensure the other 4 Cloud Tasks vars are UNSET (direct-POST fallback):"
     echo "   GCP_PROJECT_ID, GCP_REGION, CLOUD_TASKS_QUEUE, PAYROLL_WORKER_INVOKER_SA"
     echo "=========================================================="
 
 else
-    echo "🔒 Deploying to Cloud Run in PRODUCTION mode (Private access)..."
-    
-    # 1. Ensure Secret Manager secret exists and upload the key
-    SECRET_NAME="SUPABASE_SERVICE_ROLE_KEY"
-    echo "🤫 Configuring Secret Manager secret '$SECRET_NAME'..."
-    if ! gcloud secrets describe "$SECRET_NAME" &>/dev/null; then
-        gcloud secrets create "$SECRET_NAME" --replication-policy="automatic"
-    fi
-    echo -n "$SUPABASE_SERVICE_ROLE_KEY" | gcloud secrets versions add "$SECRET_NAME" --data-file=- --quiet
+    echo "🔒 Deploying to Cloud Run in PRODUCTION mode (Private OIDC)..."
 
-    # 2. Get Cloud Run Service Account (we will use default compute SA or prompt to create one)
-    # Let's grant secret accessor to Compute Engine default service account for simplicity,
-    # or a dedicated Cloud Run runtime service account if configured.
-    PROJECT_NUMBER=$(gcloud projects describe "$GCP_PROJECT_ID" --format="value(projectNumber)")
-    RUN_SA="$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
-
-    echo "🔐 Granting Secret Accessor permission to Cloud Run service account: $RUN_SA..."
-    gcloud secrets add-iam-policy-binding "$SECRET_NAME" \
-      --member="serviceAccount:$RUN_SA" \
-      --role="roles/secretmanager.secretAccessor" \
-      --quiet
-
-    # 3. Deploy Cloud Run service as private
     gcloud run deploy "$SERVICE_NAME" \
       --image="$IMAGE_TAG" \
       --platform="managed" \
       --region="$GCP_REGION" \
+      --memory="$MEMORY" \
+      --timeout="$TIMEOUT" \
       --set-env-vars="NEXT_PUBLIC_SUPABASE_URL=$SUPABASE_URL" \
-      --set-secrets="SUPABASE_SERVICE_ROLE_KEY=$SECRET_NAME:latest" \
+      --set-secrets="$SECRETS_ARG" \
       --no-allow-unauthenticated
 
     RUN_URL=$(gcloud run services describe "$SERVICE_NAME" --platform="managed" --region="$GCP_REGION" --format="value(status.url)")
 
-    # 4. Create the invoker SA if it doesn't exist
+    # Create the invoker SA if it doesn't exist
     INVOKER_SA_NAME="payroll-enqueuer"
     INVOKER_SA_EMAIL="$INVOKER_SA_NAME@$GCP_PROJECT_ID.iam.gserviceaccount.com"
     echo "👥 Setting up invoker service account: $INVOKER_SA_EMAIL..."
@@ -144,7 +189,7 @@ else
           --display-name="Nexis Payroll Worker Invoker SA"
     fi
 
-    # 5. Bind run.invoker to the invoker SA
+    # Bind run.invoker to the invoker SA
     echo "🔗 Binding run.invoker permission on $SERVICE_NAME..."
     gcloud run services add-iam-policy-binding "$SERVICE_NAME" \
       --platform="managed" \
@@ -153,10 +198,19 @@ else
       --role="roles/run.invoker" \
       --quiet
 
-    # 6. Create the Cloud Tasks Queue
+    # Create the Cloud Tasks Queue
     echo "📬 Creating Cloud Tasks queue '$QUEUE_NAME' in '$GCP_REGION'..."
     if ! gcloud tasks queues describe "$QUEUE_NAME" --location="$GCP_REGION" &>/dev/null; then
         gcloud tasks queues create "$QUEUE_NAME" --location="$GCP_REGION"
+    fi
+
+    echo "🩺 Verifying /healthz on $RUN_URL (via identity token)..."
+    ID_TOKEN="$(gcloud auth print-identity-token 2>/dev/null || true)"
+    if [ -n "$ID_TOKEN" ] && curl -fsS -H "Authorization: Bearer $ID_TOKEN" "$RUN_URL/healthz" >/dev/null; then
+        echo "✅ /healthz returned 200 OK."
+    else
+        echo "⚠️ Skipped or failed authenticated /healthz probe (verify caller has roles/run.invoker or check logs):"
+        echo "   gcloud run services logs read $SERVICE_NAME --region=$GCP_REGION --limit=50"
     fi
 
     echo "=========================================================="

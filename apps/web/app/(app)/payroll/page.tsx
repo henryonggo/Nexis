@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Plus, Eye } from "lucide-react";
+import { Plus, Eye, Bot } from "lucide-react";
 import { getTranslations } from "next-intl/server";
 import type { Database } from "@nexis/types";
 import { createClient } from "@/lib/supabase/server";
@@ -51,7 +51,7 @@ export default async function PayrollPage() {
         title={t("title")}
         description={t("subtitle", { name: active.name })}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <ExportCsvButton
               filename={`payroll-${active.name}`}
               headers={["Periode", "Status", "Bruto", "Neto"]}
@@ -63,9 +63,20 @@ export default async function PayrollPage() {
               ])}
             />
             {isAdmin && (
-              <Button asChild>
-                <Link href="/payroll/new"><Plus className="w-4 h-4 mr-2" />{t("runPayroll")}</Link>
-              </Button>
+              <>
+                <Button asChild variant="outline">
+                  <Link href="/approvals">
+                    <Bot className="w-4 h-4 mr-2" />
+                    {t("runWithAgent")}
+                  </Link>
+                </Button>
+                <Button asChild>
+                  <Link href="/payroll/new">
+                    <Plus className="w-4 h-4 mr-2" />
+                    {t("runPayroll")}
+                  </Link>
+                </Button>
+              </>
             )}
           </div>
         }

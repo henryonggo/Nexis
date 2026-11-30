@@ -389,7 +389,7 @@ export default async function PayrollRunPage({ params }: { params: { runId: stri
                             isDraft={true}
                           />
                         ) : line.dailyCalcMode === "attendance" ? (
-                          <span className="inline-flex items-center rounded-full bg-success-light px-1.5 py-0.5 text-[10px] font-semibold text-success-dark border border-success/20">
+                          <span className="inline-flex items-center rounded-full bg-success/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-success border border-success/20">
                             {t("detail.attendanceDaysLabel")}: {line.daysWorked ?? 0}
                           </span>
                         ) : line.daysWorked != null && (run.status !== "draft") ? (
@@ -398,7 +398,7 @@ export default async function PayrollRunPage({ params }: { params: { runId: stri
                           </span>
                         ) : null}
                         {isNew && (
-                          <span className="inline-flex items-center rounded-full bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info border border-info/20">
+                          <span className="inline-flex items-center rounded-full bg-info/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-info border border-info/20">
                             {t("detail.newBadge")}
                           </span>
                         )}
@@ -406,7 +406,7 @@ export default async function PayrollRunPage({ params }: { params: { runId: stri
                       {line.warnings.map((w) => (
                         <div
                           key={w}
-                          className="mt-1 text-[11px] font-medium bg-warning/10 border border-warning/20 text-warning px-2 py-0.5 rounded flex items-center gap-1.5 w-fit"
+                          className="mt-1 text-[11px] font-medium bg-warning/15 border border-warning/25 text-amber-900 dark:text-warning px-2 py-0.5 rounded flex items-center gap-1.5 w-fit"
                         >
                           <span className="inline-flex items-center gap-1">
                             <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden />
@@ -414,7 +414,7 @@ export default async function PayrollRunPage({ params }: { params: { runId: stri
                           </span>
                           <Link
                             href={`/employees/${line.employeeId}`}
-                            className="underline hover:text-warning/80 ml-1 font-semibold"
+                            className="underline hover:opacity-80 ml-1 font-semibold"
                           >
                             {t("detail.updateProfile")}
                           </Link>

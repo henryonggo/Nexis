@@ -31,7 +31,12 @@ import {
   sumTaxableEarnings,
   type EarningLine,
 } from "./earnings";
-import { normalizeWorkDays, expectedWorkdaysInMonth } from "./work-schedule";
+import {
+  normalizeWorkDays,
+  expectedWorkdaysInMonth,
+  hireProrationFactor,
+  prorateByFactor,
+} from "./work-schedule";
 import { loadBulkManualDeductions, sumManualDeductionsForPeriod } from "./manual-deductions";
 
 export type RunType = "monthly" | "thr";
@@ -158,12 +163,11 @@ export interface RunPreview {
   configSnapshot: unknown;
 }
 
-/** Load manually-entered days for a run (if it exists). Returns a map of employee_id → days_worked. TODO(db): type this against packages/types once regenerated. */
+/** Load manually-entered days for a run (if it exists). Returns a map of employee_id → days_worked. */
 async function loadRunManualDays(
   supabase: SupabaseClient<Database>,
   runId: string,
 ): Promise<Map<string, number>> {
-  // TODO(db): type payroll_run_manual_days once packages/types is regenerated
   const { data, error } = await supabase
     .from("payroll_run_manual_days")
     .select("employee_id, days_worked")
@@ -175,7 +179,7 @@ async function loadRunManualDays(
   }
 
   const map = new Map<string, number>();
-  for (const row of (data as { employee_id: string; days_worked: number }[] | null) ?? []) {
+  for (const row of data ?? []) {
     map.set(row.employee_id, row.days_worked);
   }
   return map;
@@ -316,8 +320,8 @@ export async function computeRunPreview(
     otByEmployee.set(row.employee_id, list);
   }
 
-  // Latest-effective compensation per employee (≤ the run period), with fallback
-  // to earliest if none is effective yet. Mirrors the payroll worker.
+  // Latest-effective compensation per employee on/before periodEnd (no fallback
+  // to future-effective rows, matching @nexis/agent-tools and payroll-worker).
   const compByEmployee = new Map<string, CompensationRow>();
   const compsByEmpId = new Map<string, CompensationRow[]>();
   for (const row of (comps as CompensationRow[] | null) ?? []) {
@@ -330,13 +334,6 @@ export async function computeRunPreview(
     for (const row of empComps) {
       if (row.effective_from <= periodEnd) {
         if (!bestComp || row.effective_from > bestComp.effective_from) {
-          bestComp = row;
-        }
-      }
-    }
-    if (!bestComp && empComps.length > 0) {
-      for (const row of empComps) {
-        if (!bestComp || row.effective_from < bestComp.effective_from) {
           bestComp = row;
         }
       }
@@ -369,6 +366,7 @@ export async function computeRunPreview(
   for (const emp of (employees as { id: string; full_name: string; join_date: string | null }[] | null) ?? []) {
     const warnings: string[] = [];
     const comp = compByEmployee.get(emp.id);
+    const empComps = compsByEmpId.get(emp.id) ?? [];
     const tax = taxByEmployee.get(emp.id);
 
     const rawPtkp = tax?.ptkp_status ?? "TK/0";
@@ -382,7 +380,7 @@ export async function computeRunPreview(
     const hasNpwp = tax?.has_npwp ?? false;
 
     if (!comp) {
-      warnings.push("Belum ada data kompensasi — dilewati dari perhitungan.");
+      warnings.push("Belum ada data kompensasi berlaku pada periode ini — dilewati dari perhitungan.");
       lines.push({
         employeeId: emp.id,
         name: emp.full_name,
@@ -398,8 +396,6 @@ export async function computeRunPreview(
     const baseSalary = Math.round(comp.base_salary);
 
     if (runType === "thr") {
-      // Same isolation as the monthly branch below: a bad row must degrade to a
-      // per-employee warning, not throw and 500 the whole preview.
       try {
         const months = monthsOfService(emp.join_date, year, month);
         if (!emp.join_date) warnings.push("Tanggal bergabung kosong — THR dihitung penuh.");
@@ -431,14 +427,6 @@ export async function computeRunPreview(
       continue;
     }
 
-    // Earned base by pay frequency (working-days model):
-    //  - monthly → full monthly base.
-    //  - daily   → daily rate × days worked (manual or attendance-derived).
-    //  - mixed   → monthly base + daily rate × days worked (manual or attendance-derived).
-    // The daily rate is `daily_rate` when set, else `base_salary` (legacy daily).
-    // For daily/mixed employees, days worked is either:
-    //  - manual mode: admin-entered number from payroll_run_manual_days, or expected workdays (estimate)
-    //  - attendance mode: unique attendance dates capped at expected workdays
     let frequency: PayFrequency;
     let usesDays: boolean;
     let expectedDays: number;
@@ -454,34 +442,28 @@ export async function computeRunPreview(
         ? comp.pay_frequency
         : "monthly") as PayFrequency;
       usesDays = frequency === "daily" || frequency === "mixed";
-      // The employee's expected weekly schedule (own override, else company default)
-      // → expected workdays this month.
       const schedule =
         comp.work_days && comp.work_days.length > 0
           ? normalizeWorkDays(comp.work_days)
           : companyWorkDays;
       expectedDays = usesDays ? expectedWorkdaysInMonth(schedule, year, month) : 0;
 
-      // Resolve days worked based on daily_calc_mode for daily/mixed employees.
       dailyCalcMode = usesDays ? (comp.daily_calc_mode === "manual" ? "manual" : "attendance") : null;
       if (dailyCalcMode === "manual") {
-        // Manual mode: use admin-entered days from the map, or expected days (estimate) or 0 + warning (runId but no row).
         if (runId && !manualDays.has(emp.id)) {
           daysWorked = 0;
           warnings.push("Jumlah hari kerja manual belum diatur untuk periode ini.");
         } else {
           daysWorked = manualDays.get(emp.id) ?? expectedDays;
         }
-        attendedDays = 0; // Not used in manual mode, but keep it for clarity.
+        attendedDays = 0;
       } else if (dailyCalcMode === "attendance") {
-        // Attendance mode: unique attended dates capped at expected workdays.
         attendedDays = daysWorkedByEmployee.get(emp.id)?.size ?? 0;
         daysWorked = Math.min(attendedDays, expectedDays);
         if (daysWorked === 0) {
           warnings.push("Belum ada kehadiran tercatat periode ini — porsi harian dihitung 0.");
         }
       } else {
-        // Monthly (dailyCalcMode = null, usesDays = false)
         daysWorked = null;
         attendedDays = 0;
       }
@@ -495,14 +477,35 @@ export async function computeRunPreview(
         daysWorked: daysWorked ?? 0,
       });
 
-      // Configurable earnings (allowances): resolved set → rupiah lines. Taxable
-      // lines flow into gross via fixedAllowances; the worker adds any non-taxable
-      // lines post-tax (TODO handoff). Percentage earnings use the earned base.
+      let compFixedAllowances = sumFixedAllowances(comp.fixed_allowances);
+
+      // ADR 0006 mid-month new-hire working-day proration — aligns preview with
+      // @nexis/agent-tools and services/payroll-worker.
+      if (frequency === "monthly" && comp.effective_from > effectiveDate) {
+        const hasEarlierComp = empComps.some((r) => r.effective_from <= effectiveDate);
+        const joinDate = emp.join_date ?? null;
+        const joinDateConfirmsNewHire =
+          !joinDate || (joinDate > effectiveDate && joinDate <= comp.effective_from);
+        if (!hasEarlierComp && joinDateConfirmsNewHire) {
+          const hireDate = joinDate ?? comp.effective_from;
+          const factor = hireProrationFactor(schedule, hireDate, year, month);
+          earnedBase = prorateByFactor(earnedBase, factor);
+          compFixedAllowances = prorateByFactor(compFixedAllowances, factor);
+          warnings.push(
+            `Prorata karyawan baru (${factor.workedDays}/${factor.totalDays} hari kerja mulai ${hireDate}).`,
+          );
+        } else {
+          warnings.push(
+            `Perubahan gaji tengah bulan (${comp.effective_from}) belum didukung otomatis — periksa tanggal efektif kompensasi.`,
+          );
+        }
+      }
+
       earnings = computeEarningLines(resolveFromBulk(bulkEarnings, emp.id), {
-        gross: earnedBase + sumFixedAllowances(comp.fixed_allowances),
+        gross: earnedBase + compFixedAllowances,
         baseSalary: earnedBase,
       });
-      const fixedAllowances = sumFixedAllowances(comp.fixed_allowances) + sumTaxableEarnings(earnings);
+      const fixedAllowances = compFixedAllowances + sumTaxableEarnings(earnings);
 
       const input: EmployeePayrollInput = {
         baseSalary: earnedBase,
@@ -520,14 +523,8 @@ export async function computeRunPreview(
         jhtEnrolled: comp.jht_enrolled,
         jpEnrolled: comp.jp_enrolled,
       };
-      // Isolate one employee's compute: a single pathological row (e.g. a value
-      // that rounds to NaN, or a TER gap) becomes a per-employee warning instead
-      // of throwing and 500-ing the whole run preview and the page that renders it.
       result = computeMonthlyPayroll(input, config);
     } catch (err) {
-      // Failure in Stage 7 helpers (work schedule normalization, earning resolution,
-      // overtime/earning computation, etc.) or computeMonthlyPayroll becomes a
-      // per-employee warning instead of crashing the preview.
       warnings.push(
         `Gagal menghitung gaji karyawan ini: ${err instanceof Error ? err.message : "kesalahan tak terduga"}. Periksa data kompensasi/pajaknya.`,
       );
@@ -543,7 +540,6 @@ export async function computeRunPreview(
       continue;
     }
 
-    // Manual/absence deductions dated in this period reduce net pay.
     const manualDeductions = sumManualDeductionsForPeriod(
       bulkManualDeductions.get(emp.id),
       effectiveDate,
@@ -555,10 +551,9 @@ export async function computeRunPreview(
       );
     }
 
-    // UMR compares a monthly wage; only meaningful for fully monthly pay.
-    if (frequency === "monthly" && umrAmount != null && baseSalary < umrAmount) {
+    if (frequency === "monthly" && umrAmount != null && baseSalary + sumFixedAllowances(comp.fixed_allowances) < umrAmount) {
       warnings.push(
-        `Gaji pokok di bawah UMR ${region} (${formatRupiah(umrAmount)}).`,
+        `Gaji pokok + tunjangan tetap di bawah UMP/UMK ${region} (${formatRupiah(umrAmount)}).`,
       );
     }
 
@@ -582,13 +577,17 @@ export async function computeRunPreview(
   const totals = lines.reduce(
     (acc, line) => {
       if (line.result) {
+        const nonTaxable = (line.earnings ?? []).reduce(
+          (sum, e) => sum + (e.taxable ? 0 : e.amount),
+          0,
+        );
         acc.gross += line.result.gross;
         acc.bpjsEmployee += line.result.bpjsKesEmployee + line.result.jhtEmployee + line.result.jpEmployee;
         acc.bpjsEmployer +=
           line.result.bpjsKesEmployer + line.result.jhtEmployer + line.result.jpEmployer +
           line.result.jkkEmployer + line.result.jkmEmployer;
         acc.pph21 += line.result.pph21;
-        acc.net += line.result.netPay - (line.manualDeductions ?? 0);
+        acc.net += line.result.netPay + nonTaxable - (line.manualDeductions ?? 0);
       } else if (line.thrAmount) {
         acc.gross += line.thrAmount;
         acc.net += line.thrAmount;
@@ -685,55 +684,53 @@ export interface RunReadiness {
 }
 
 /**
- * Per-employee readiness for every active employee. Each needs compensation and
- * a tax profile with at least one identity (NPWP or KTP). A tax profile without
- * any identity is a blocker; a profile with identity but no NPWP flag is a
- * non-blocking warning (+20% PPh 21).
+ * Per-employee readiness for every active employee — unified with the
+ * `get_payroll_readiness` RPC (dashboard checklist) and `create_draft_payroll_run`
+ * (agent gate): positive compensation, a `tax_profile` row, and a `bank_accounts`
+ * row with a non-empty account number. Missing NPWP is a non-blocking warning
+ * (+20% PPh 21 surcharge).
  */
 async function loadEmployeeReadiness(
   supabase: SupabaseClient<Database>,
   companyId: string,
 ): Promise<EmployeeReadiness[]> {
-  const [{ data: employees }, { data: comps }, { data: taxes }] = await Promise.all([
+  const [{ data: employees }, { data: comps }, { data: taxes }, { data: banks }] = await Promise.all([
     supabase
       .from("employees")
       .select("id, full_name")
       .eq("company_id", companyId)
       .eq("status", "active")
       .order("full_name", { ascending: true }),
-    supabase.from("compensation").select("employee_id, effective_from").eq("company_id", companyId),
-    supabase.from("tax_profile").select("employee_id, has_npwp, npwp, ktp").eq("company_id", companyId),
+    supabase
+      .from("compensation")
+      .select("employee_id, base_salary, daily_rate")
+      .eq("company_id", companyId),
+    supabase.from("tax_profile").select("employee_id, has_npwp").eq("company_id", companyId),
+    supabase.from("bank_accounts").select("employee_id, account_no").eq("company_id", companyId),
   ]);
 
-  // Any compensation row makes an employee ready: the run engine selects the
-  // latest row ≤ the period, falling back to the earliest if none is effective
-  // yet, so a row that exists will always produce a salary in the run.
   const hasComp = new Set(
-    ((comps as { employee_id: string; effective_from: string }[] | null) ?? [])
+    (comps ?? [])
+      .filter((c) => Number(c.base_salary) > 0 || Number(c.daily_rate ?? 0) > 0)
       .map((c) => c.employee_id),
   );
-  const taxRows = (taxes as { employee_id: string; has_npwp: boolean | null; npwp: string | null; ktp: string | null }[] | null) ?? [];
-
-  // A tax profile is only present if it exists AND has at least one identity (NPWP or KTP).
-  const hasTaxIdentity = new Set(
-    taxRows
-      .filter((t) => (t.npwp ?? "").trim() !== "" || (t.ktp ?? "").trim() !== "")
-      .map((t) => t.employee_id),
-  );
-
-  // NPWP missing: has tax identity (NPWP or KTP) but has_npwp is false.
+  const taxRows = taxes ?? [];
+  const hasTax = new Set(taxRows.map((t) => t.employee_id));
   const npwpMissingByEmp = new Map(
-    taxRows
-      .filter((t) => ((t.npwp ?? "").trim() !== "" || (t.ktp ?? "").trim() !== "") && t.has_npwp !== true)
-      .map((t) => [t.employee_id, true]),
+    taxRows.filter((t) => t.has_npwp !== true).map((t) => [t.employee_id, true]),
+  );
+  const hasBank = new Set(
+    (banks ?? [])
+      .filter((b) => (b.account_no ?? "").trim() !== "")
+      .map((b) => b.employee_id),
   );
 
-  return ((employees as { id: string; full_name: string }[] | null) ?? []).map((emp) => {
+  return (employees ?? []).map((emp) => {
     const issues: ReadinessIssue[] = [];
     if (!hasComp.has(emp.id)) issues.push("compensation");
-    if (!hasTaxIdentity.has(emp.id)) issues.push("tax");
-    // NPWP warning: has tax identity but no NPWP flag.
-    const npwpMissing = npwpMissingByEmp.has(emp.id);
+    if (!hasTax.has(emp.id)) issues.push("tax");
+    if (!hasBank.has(emp.id)) issues.push("bank");
+    const npwpMissing = hasTax.has(emp.id) && npwpMissingByEmp.has(emp.id);
     return { employeeId: emp.id, name: emp.full_name, issues, npwpMissing };
   });
 }

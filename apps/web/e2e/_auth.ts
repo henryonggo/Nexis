@@ -12,5 +12,12 @@ import fs from "node:fs";
  */
 export const STORAGE_STATE = process.env.E2E_STORAGE_STATE ?? "playwright/.auth/admin.json";
 
+export const EMPLOYEE_STORAGE_STATE =
+  process.env.E2E_EMPLOYEE_STORAGE_STATE ?? "playwright/.auth/employee.json";
+
 export const HAS_AUTH =
   (!!process.env.E2E_EMAIL && !!process.env.E2E_PASSWORD) || fs.existsSync(STORAGE_STATE);
+
+export const HAS_EMPLOYEE_AUTH =
+  (!!process.env.E2E_EMPLOYEE_EMAIL && !!process.env.E2E_EMPLOYEE_PASSWORD) ||
+  fs.existsSync(EMPLOYEE_STORAGE_STATE);

@@ -1,3 +1,9 @@
+import {
+  buildAnnualTaxConfig,
+  effectiveOn,
+  type AnnualTaxConfig,
+} from "@nexis/payroll";
+import type { HaltReason } from "../result";
 import type { ToolContext } from "../tool";
 import type { CompRow, EarningTypeRow, ManualEarningRow, TaxRow } from "./statutory";
 
@@ -61,6 +67,9 @@ export interface RosterInputs {
   earnTypesRes: LoadResult<EarningTypeRow[]>;
   earnRes: LoadResult<(ManualEarningRow & { employee_id: string })[]>;
   earnGroupRes: LoadResult<{ employee_id: string; group_id: string }[]>;
+  claimsRes: LoadResult<{ employee_id: string }[]>;
+  loansRes: LoadResult<{ employee_id: string }[]>;
+  manualDeductRes: LoadResult<{ employee_id: string }[]>;
 }
 
 export interface EmployeeInputs {
@@ -74,6 +83,9 @@ export interface EmployeeInputs {
   earnTypesRes: LoadResult<EarningTypeRow[]>;
   earnRes: LoadResult<ManualEarningRow[]>;
   earnGroupRes: LoadResult<{ group_id: string } | null>;
+  claimsRes: LoadResult<{ id: string }[]>;
+  loansRes: LoadResult<{ id: string }[]>;
+  manualDeductRes: LoadResult<{ id: string }[]>;
 }
 
 function assertNoLoadErrors(
@@ -98,6 +110,8 @@ export async function loadStatutoryInputs(
   period: { start: string; end: string },
   employeeId?: string,
 ): Promise<RosterInputs | EmployeeInputs> {
+  const [periodYear, periodMonth] = period.start.split("-").map(Number) as [number, number];
+
   if (employeeId !== undefined) {
     const [
       empRes,
@@ -110,6 +124,9 @@ export async function loadStatutoryInputs(
       earnTypesRes,
       earnRes,
       earnGroupRes,
+      claimsRes,
+      loansRes,
+      manualDeductRes,
     ] = await Promise.all([
       ctx.supabase
         .from("employees")
@@ -120,7 +137,7 @@ export async function loadStatutoryInputs(
       ctx.supabase
         .from("compensation")
         .select(
-          "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days",
+          "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days, currency, pph21_enrolled",
         )
         .eq("company_id", ctx.companyId)
         .eq("employee_id", employeeId),
@@ -163,6 +180,31 @@ export async function loadStatutoryInputs(
         .eq("company_id", ctx.companyId)
         .eq("employee_id", employeeId)
         .maybeSingle(),
+      ctx.supabase
+        .from("reimbursement_claims")
+        .select("id")
+        .eq("company_id", ctx.companyId)
+        .eq("employee_id", employeeId)
+        .eq("status", "approved")
+        .is("payroll_run_id", null)
+        .limit(1),
+      ctx.supabase
+        .from("loan_installments")
+        .select("id")
+        .eq("company_id", ctx.companyId)
+        .eq("employee_id", employeeId)
+        .eq("status", "scheduled")
+        .eq("due_year", periodYear)
+        .eq("due_month", periodMonth)
+        .limit(1),
+      ctx.supabase
+        .from("employee_manual_deduction")
+        .select("id")
+        .eq("company_id", ctx.companyId)
+        .eq("employee_id", employeeId)
+        .gte("date", period.start)
+        .lte("date", period.end)
+        .limit(1),
     ]);
 
     assertNoLoadErrors([
@@ -176,6 +218,9 @@ export async function loadStatutoryInputs(
       ["custom_earning_types", earnTypesRes],
       ["employee_earning", earnRes],
       ["employee_earning_group", earnGroupRes],
+      ["reimbursement_claims", claimsRes],
+      ["loan_installments", loansRes],
+      ["employee_manual_deduction", manualDeductRes],
     ]);
 
     return {
@@ -189,6 +234,9 @@ export async function loadStatutoryInputs(
       earnTypesRes,
       earnRes,
       earnGroupRes,
+      claimsRes,
+      loansRes,
+      manualDeductRes,
     };
   }
 
@@ -203,6 +251,9 @@ export async function loadStatutoryInputs(
     earnTypesRes,
     earnRes,
     earnGroupRes,
+    claimsRes,
+    loansRes,
+    manualDeductRes,
   ] = await Promise.all([
     ctx.supabase
       .from("employees")
@@ -213,7 +264,7 @@ export async function loadStatutoryInputs(
     ctx.supabase
       .from("compensation")
       .select(
-        "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days",
+        "employee_id, base_salary, pay_frequency, fixed_allowances, bpjs_kes_enrolled, jht_enrolled, jp_enrolled, effective_from, work_days, currency, pph21_enrolled",
       )
       .eq("company_id", ctx.companyId),
     ctx.supabase
@@ -248,6 +299,25 @@ export async function loadStatutoryInputs(
       .from("employee_earning_group")
       .select("employee_id, group_id")
       .eq("company_id", ctx.companyId),
+    ctx.supabase
+      .from("reimbursement_claims")
+      .select("employee_id")
+      .eq("company_id", ctx.companyId)
+      .eq("status", "approved")
+      .is("payroll_run_id", null),
+    ctx.supabase
+      .from("loan_installments")
+      .select("employee_id")
+      .eq("company_id", ctx.companyId)
+      .eq("status", "scheduled")
+      .eq("due_year", periodYear)
+      .eq("due_month", periodMonth),
+    ctx.supabase
+      .from("employee_manual_deduction")
+      .select("employee_id")
+      .eq("company_id", ctx.companyId)
+      .gte("date", period.start)
+      .lte("date", period.end),
   ]);
 
   assertNoLoadErrors([
@@ -261,6 +331,9 @@ export async function loadStatutoryInputs(
     ["custom_earning_types", earnTypesRes],
     ["employee_earning", earnRes],
     ["employee_earning_group", earnGroupRes],
+    ["reimbursement_claims", claimsRes],
+    ["loan_installments", loansRes],
+    ["employee_manual_deduction", manualDeductRes],
   ]);
 
   return {
@@ -274,5 +347,115 @@ export async function loadStatutoryInputs(
     earnTypesRes,
     earnRes,
     earnGroupRes,
+    claimsRes,
+    loansRes,
+    manualDeductRes,
   };
+}
+
+export interface YtdTotals {
+  annualGross: number;
+  annualPensionJht: number;
+  ytdPph21Withheld: number;
+}
+
+export type DecemberInputsOutcome =
+  | { annualConfig: AnnualTaxConfig; ytdByEmployee: Map<string, YtdTotals> }
+  | { halt: HaltReason[] };
+
+/**
+ * Load annual progressive PPh 21 config (`ptkp_rates`, `tax_brackets`) and
+ * finalized Jan–Nov YTD totals for December reconciliation (UU HPP Article 17).
+ * Halts if any Jan–Nov run in the same year is still unfinalized (`draft`,
+ * `queued`, or `processing`) so annual totals are never incomplete.
+ */
+export async function loadDecemberReconciliationInputs(
+  ctx: ToolContext,
+  year: number,
+  effectiveDate: string,
+  employeeId?: string,
+): Promise<DecemberInputsOutcome> {
+  const [ptkpRes, bracketsRes, runsRes] = await Promise.all([
+    ctx.supabase
+      .from("ptkp_rates")
+      .select("status, annual_amount, effective_from, effective_to"),
+    ctx.supabase
+      .from("tax_brackets")
+      .select("lower_bound, upper_bound, rate_bps, effective_from, effective_to"),
+    ctx.supabase
+      .from("payroll_runs")
+      .select("id, period_month, status")
+      .eq("company_id", ctx.companyId)
+      .eq("period_year", year)
+      .lte("period_month", 11),
+  ]);
+
+  assertNoLoadErrors([
+    ["ptkp_rates", ptkpRes],
+    ["tax_brackets", bracketsRes],
+    ["payroll_runs", runsRes],
+  ]);
+
+  const halts: HaltReason[] = [];
+  const ptkpRows = effectiveOn(ptkpRes.data ?? [], effectiveDate);
+  const bracketRows = effectiveOn(bracketsRes.data ?? [], effectiveDate);
+  if (ptkpRows.length === 0 || bracketRows.length === 0) {
+    halts.push({
+      code: "missing_annual_tax_config",
+      message: `No ${ptkpRows.length === 0 ? "ptkp_rates" : "tax_brackets"} reference rows in force on ${effectiveDate}.`,
+      needs: "seeded ptkp_rates + tax_brackets covering the December period",
+    });
+  }
+
+  const runs = runsRes.data ?? [];
+  const unfinalized = runs.filter(
+    (r) => r.status === "draft" || r.status === "queued" || r.status === "processing",
+  );
+  if (unfinalized.length > 0) {
+    const months = unfinalized
+      .map((r) => `${year}-${String(r.period_month).padStart(2, "0")} (${r.status})`)
+      .join(", ");
+    halts.push({
+      code: "unfinalized_ytd_runs",
+      message: `Cannot reconcile December ${year} PPh 21 while earlier payroll runs are still unfinalized: ${months}.`,
+      needs: "complete, pay, or cancel all earlier Jan–Nov runs before December reconciliation",
+    });
+  }
+
+  if (halts.length > 0) return { halt: halts };
+
+  const finalizedRunIds = runs
+    .filter((r) => r.status === "completed" || r.status === "paid")
+    .map((r) => r.id);
+
+  const ytdByEmployee = new Map<string, YtdTotals>();
+  if (finalizedRunIds.length > 0) {
+    let query = ctx.supabase
+      .from("payroll_items")
+      .select("employee_id, gross_pay, jht_employee, jp_employee, pph21")
+      .eq("company_id", ctx.companyId)
+      .in("payroll_run_id", finalizedRunIds);
+    if (employeeId !== undefined) {
+      query = query.eq("employee_id", employeeId);
+    }
+    const itemsRes = await query;
+    if (itemsRes.error) throw new Error(`payroll_items: ${itemsRes.error.message}`);
+
+    for (const item of itemsRes.data ?? []) {
+      const cur = ytdByEmployee.get(item.employee_id) ?? {
+        annualGross: 0,
+        annualPensionJht: 0,
+        ytdPph21Withheld: 0,
+      };
+      ytdByEmployee.set(item.employee_id, {
+        annualGross: cur.annualGross + Number(item.gross_pay),
+        annualPensionJht:
+          cur.annualPensionJht + Number(item.jht_employee) + Number(item.jp_employee),
+        ytdPph21Withheld: cur.ytdPph21Withheld + Number(item.pph21),
+      });
+    }
+  }
+
+  const annualConfig = buildAnnualTaxConfig(ptkpRows, bracketRows);
+  return { annualConfig, ytdByEmployee };
 }

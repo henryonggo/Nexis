@@ -41,7 +41,7 @@ export default async function EmployeeDetailPage({ params }: { params: { id: str
 
   const { data: comp } = await supabase
     .from("compensation")
-    .select("base_salary, daily_rate, work_days, payment_method, pay_frequency")
+    .select("base_salary, daily_rate, work_days, payment_method, pay_frequency, effective_from, daily_calc_mode")
     .eq("employee_id", params.id)
     .order("effective_from", { ascending: false })
     .limit(1)
@@ -49,7 +49,7 @@ export default async function EmployeeDetailPage({ params }: { params: { id: str
 
   const { data: tax } = await supabase
     .from("tax_profile")
-    .select("ptkp_status, npwp")
+    .select("ptkp_status, npwp, ktp")
     .eq("employee_id", params.id)
     .maybeSingle();
 
@@ -134,7 +134,7 @@ export default async function EmployeeDetailPage({ params }: { params: { id: str
         description={employee.position ?? undefined}
         actions={
           employee.user_id ? (
-            <span className="rounded-full bg-success/10 px-3 py-1 text-xs font-medium text-success">
+            <span className="rounded-full bg-success/15 px-3 py-1 text-xs font-medium text-emerald-800 dark:text-success">
               {t("appLinked")}
             </span>
           ) : (
@@ -155,11 +155,14 @@ export default async function EmployeeDetailPage({ params }: { params: { id: str
         employee={employee}
         baseSalary={comp?.base_salary ?? 0}
         dailyRate={comp?.daily_rate ?? 0}
+        effectiveFrom={comp?.effective_from ?? ""}
+        dailyCalcMode={(comp?.daily_calc_mode as "manual" | "attendance") ?? "attendance"}
         workDaysOverride={comp?.work_days ? normalizeWorkDays(comp.work_days) : null}
         paymentMethod={(comp?.payment_method as "cash" | "bank") ?? "cash"}
         payFrequency={(comp?.pay_frequency as "monthly" | "daily" | "mixed") ?? "monthly"}
         ptkpStatus={tax?.ptkp_status ?? "TK/0"}
         npwp={tax?.npwp ?? ""}
+        ktp={tax?.ktp ?? ""}
         bankName={bank?.bank_name ?? ""}
         accountNo={bank?.account_no ?? ""}
         accountName={bank?.account_name ?? ""}

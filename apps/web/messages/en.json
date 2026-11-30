@@ -702,6 +702,10 @@
       "type": "Type",
       "position": "Position",
       "department": "Department",
+      "joinDate": "Join date",
+      "joinDateHint": "Used to prorate mid-month new hires in their first payroll period.",
+      "effectiveFrom": "Effective from",
+      "effectiveFromHint": "Leave blank to follow the join date or the start of the current month.",
       "status": "Status",
       "baseSalaryNew": "Base salary (Rp / month)",
       "baseSalaryEdit": "Base salary (Rp/month)",
@@ -717,7 +721,7 @@
       "payTaxSection": "Payroll & tax",
       "ptkpStatus": "PTKP status",
       "npwp": "Employee NPWP (optional)",
-      "npwpHint": "Without an NPWP, PPh 21 is charged +20% (Stage 4).",
+      "npwpHint": "Without an NPWP, PPh 21 is charged a +20% surcharge.",
       "ktp": "ID number (KTP/NIK)",
       "ktpHint": "Citizen ID number, 16 digits.",
       "dailyCalcMode": "Daily portion calculated manually",
@@ -754,6 +758,7 @@
     "title": "Payroll",
     "subtitle": "Run and review monthly payroll for {name}.",
     "runPayroll": "Run payroll",
+    "runWithAgent": "Run via agent",
     "runFirst": "Run your first one",
     "newRun": {
       "title": "Run payroll",
@@ -994,6 +999,17 @@
     "account": "Account",
     "payroll": {
       "heading": "Payroll & working days",
+      "region": "Minimum-wage province / region",
+      "regionHint": "Used to check statutory minimum-wage (UMP/UMK) compliance.",
+      "jkkRiskClass": "BPJS JKK workplace risk class",
+      "jkkHint": "Employer workplace accident insurance rate based on your company's industry classification.",
+      "jkkLevels": {
+        "very_low": "Very low — 0.24% (Office / Services)",
+        "low": "Low — 0.54% (Trade / Retail)",
+        "medium": "Medium — 0.89% (Milling / Manufacturing / Logistics)",
+        "high": "High — 1.27% (Construction / Heavy Transport)",
+        "very_high": "Very high — 1.74% (Mining / Extreme Risk)"
+      },
       "workDays": "Default working days",
       "workDaysHint": "Which weekdays staff are expected to work. Sets expected days for daily & mixed pay; an expected day with no attendance is an absence you can deduct for.",
       "workweekDays": "Workweek",
@@ -1019,17 +1035,25 @@
       "theme": "Visual Theme",
       "themeLabel": "Select a visual style:",
       "themeSoftUi": "Soft-UI Evolution (Default)",
+      "softUiDesc": "Warm neutrals, cobalt accents, and soft rounded cards",
       "themeMono": "Swiss Minimalist (Monochrome)",
+      "monoDesc": "High-contrast monochrome, sharp corners, zero shadows",
       "density": "Data Density",
       "densityLabel": "Layout density:",
       "densityStandard": "Standard",
+      "standardDesc": "Standard padding, row height, and layout spacing",
       "densityCompact": "Compact (Swiss Style)",
-      "mode": "Light Mode",
+      "compactDesc": "Compact rows and headers optimized for dense tables",
+      "mode": "Color Mode",
       "modeLight": "Light",
+      "lightDesc": "Light theme (default)",
       "modeDark": "Dark",
+      "darkDesc": "Dark theme",
       "modeSystem": "System",
+      "systemDesc": "Follow device setting",
       "save": "Save Appearance",
-      "saved": "Appearance preferences saved."
+      "saved": "Appearance preferences saved.",
+      "saveError": "Failed to save appearance settings."
     },
     "dangerZone": "Danger zone",
     "deactivate": {
@@ -1130,14 +1154,14 @@
         "Up to 100 employees",
         "Everything in Starter",
         "e-Bupot & SIPP export",
-        "API & webhooks"
+        "Agent approvals & audit trail"
       ]
     },
     "enterprise": {
-      "description": "Unlimited employees, SSO, and dedicated support. Contact us.",
+      "description": "Unlimited employees, multi-company management, and dedicated support. Contact us.",
       "features": [
         "Unlimited employees",
-        "SSO/SCIM",
+        "Multi-company",
         "Dedicated support",
         "SLA & onboarding"
       ]
@@ -1213,15 +1237,21 @@
     "payload": "Proposal details",
     "noSummary": "(no summary)",
     "notAdmin": "Only the owner/admin can decide requests.",
+    "focusedRequest": "Highlighting the proposal opened from your approval link.",
+    "focusedDecided": "The proposal from this link is already marked: {status}.",
+    "latestCycleSummary": "Latest agent calculation summary",
     "payloadDescription": {
       "createDraftPayrollRun": "Create the draft payroll run for {period}.",
+      "createDraftDecemberRun": "Create the {period} payroll draft (annual PPh 21 reconciliation).",
+      "createDraftThrRun": "Create the draft THR run for {period}.",
       "runId": "Run ID: {runId}"
     },
     "agentHistory": {
       "title": "Agent activity",
       "empty": "No agent cycles yet.",
       "haltsCount": "{count} to complete",
-      "pendingCount": "{count} proposal(s)"
+      "pendingCount": "{count} proposal(s)",
+      "details": "View cycle details"
     },
     "status": {
       "pending": "Pending",
@@ -1230,11 +1260,37 @@
       "consumed": "Executed",
       "expired": "Expired"
     },
+    "steps": {
+      "ariaLabel": "Payroll workflow steps",
+      "computeTitle": "Compute & propose",
+      "computeDesc": "Agent calculates BPJS & PPh 21 and opens a proposal.",
+      "approveTitle": "Review & approve",
+      "approveDesc": "Owner verifies the figures and approves or rejects.",
+      "executeTitle": "Execute & pay",
+      "executeDesc": "Resume the cycle to create the draft and generate slips."
+    },
     "agent": {
       "title": "Payroll Agent",
-      "description": "Run the payroll cycle through the agent. It computes first, proposes mutations for approval on this page, and stops when data is missing.",
+      "description": "Pick an action and period below — the agent computes first, proposes mutations for your approval, and stops if data is missing.",
       "defaultInstruction": "Run the {period} payroll cycle: compute every employee, then propose creating the payroll draft.",
+      "actionLabel": "Action",
+      "monthLabel": "Month",
+      "yearLabel": "Year",
+      "presets": {
+        "monthly": "Monthly salary",
+        "thr": "THR (holiday bonus)",
+        "readiness": "Check roster readiness",
+        "custom": "Custom instruction"
+      },
+      "advancedSummary": "Advanced options (instruction & analysis depth)",
       "instructionLabel": "Instruction",
+      "effortLabel": "Analysis depth",
+      "efforts": {
+        "low": "Fast (light)",
+        "medium": "Balanced (default)",
+        "high": "Deep (thorough)"
+      },
+      "manualFallback": "Or create a draft manually →",
       "run": "Run agent",
       "running": "Agent is working…",
       "resume": "Resume cycle",
@@ -1250,7 +1306,10 @@
       "haltsHeading": "Needs completion",
       "approvalsHeading": "Proposals awaiting approval",
       "auditGapsHeading": "Actions not recorded in the audit trail",
-      "auditGapsDescription": "The agent carried out these actions, but writing them to audit_logs failed — the action still happened even though it wasn't logged. Review manually before proceeding."
+      "auditGapsDescription": "The agent carried out these actions, but writing them to audit_logs failed — the action still happened even though it wasn't logged. Review manually before proceeding.",
+      "notifyApproversLabel": "Send email/WhatsApp alert to owners when a new approval is proposed",
+      "notificationGapsHeading": "Off-web notification failed to send",
+      "notificationGapsDescription": "The approval request is safely saved in the queue below, but sending the email/WhatsApp digest failed. You can still approve directly on this page."
     }
   },
   "superadmin": {

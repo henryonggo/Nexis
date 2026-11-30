@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@nexis/types";
 import { defineTool, type ToolContext } from "@nexis/agent-tools";
-import { runPayrollCycle, type ModelClient, type ModelResponse } from "./driver";
+import { formatProposalSummary, runPayrollCycle, type ModelClient, type ModelResponse } from "./driver";
 import { toAnthropicTools } from "./tool-adapter";
 
 /**
@@ -645,5 +645,160 @@ describe("toAnthropicTools", () => {
     });
     expect(defs[0]!.input_schema).not.toHaveProperty("$schema");
     expect(defs[1]!.description).toMatch(/approval request/i);
+  });
+});
+
+describe("GUARDRAILS #6 — effort & proposal summaries", () => {
+  it("pins output_config.effort explicitly to medium by default and honors overrides", async () => {
+    const clientDefault = fakeModel([
+      { stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] },
+    ]);
+    await runPayrollCycle({
+      client: clientDefault,
+      toolContext: ctxWith(fakeDb()),
+      instruction: "Cek status",
+      tools: [readTool],
+    });
+    expect(clientDefault.requests[0]!.output_config).toEqual({ effort: "medium" });
+
+    const clientHigh = fakeModel([
+      { stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] },
+    ]);
+    await runPayrollCycle({
+      client: clientHigh,
+      toolContext: ctxWith(fakeDb()),
+      instruction: "Cek status",
+      tools: [readTool],
+      effort: "high",
+    });
+    expect(clientHigh.requests[0]!.output_config).toEqual({ effort: "high" });
+  });
+
+  it("prioritizes halted over awaiting_approval if a parallel batch produces both", async () => {
+    const db = fakeDb();
+    const client = fakeModel([
+      {
+        stop_reason: "tool_use",
+        content: [
+          { type: "tool_use", id: "tu_1", name: "halting_tool", input: {} },
+          { type: "tool_use", id: "tu_2", name: "create_draft", input: { year: 2026, month: 7 } },
+        ],
+      },
+      {
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: "Ada data belum lengkap." }],
+      },
+    ]);
+    const result = await runPayrollCycle({
+      client,
+      toolContext: ctxWith(db),
+      instruction: "Jalankan",
+      tools: [haltTool, mutateTool],
+    });
+    expect(result.status).toBe("halted");
+  });
+
+  it("formats human-readable Indonesian proposal summaries for monthly, December reconciliation, and THR drafts", () => {
+    expect(formatProposalSummary("create_draft_payroll_run", { year: 2026, month: 7 })).toBe(
+      "Buat draf payroll periode Juli 2026",
+    );
+    expect(formatProposalSummary("create_draft_payroll_run", { year: 2026, month: 12 })).toBe(
+      "Buat draf payroll periode Desember 2026 (Rekonsiliasi PPh 21 Tahunan)",
+    );
+    expect(
+      formatProposalSummary("create_draft_payroll_run", { year: 2027, month: 3, runType: "thr" }),
+    ).toBe("Buat draf THR periode Maret 2027");
+  });
+});
+
+describe("ADR 0005 — off-web approval digest effect", () => {
+  it("invokes notifyApprovalRequested for a newly created approval request and skips reused pending rows", async () => {
+    const db = fakeDb();
+    const sent: { requestId: string; toolName: string; summary: string }[] = [];
+    const notifyApprovalRequested = async (args: {
+      requestId: string;
+      toolName: string;
+      summary: string;
+    }) => {
+      sent.push(args);
+      return { ok: true as const };
+    };
+
+    const first = await runPayrollCycle({
+      client: fakeModel([
+        {
+          stop_reason: "tool_use",
+          content: [{ type: "tool_use", id: "tu_1", name: "create_draft", input: { year: 2026, month: 7 } }],
+        },
+        {
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "Menunggu persetujuan." }],
+        },
+      ]),
+      toolContext: { ...ctxWith(db), effects: { notifyApprovalRequested } },
+      instruction: "Buat draf Juli 2026.",
+      tools: [mutateTool],
+    });
+
+    expect(first.status).toBe("awaiting_approval");
+    expect(first.notificationGaps).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.requestId).toBe(first.pendingApprovals[0]!.requestId);
+
+    // Re-running while the same request is still pending reuses the row and must NOT double-notify.
+    const second = await runPayrollCycle({
+      client: fakeModel([
+        {
+          stop_reason: "tool_use",
+          content: [{ type: "tool_use", id: "tu_2", name: "create_draft", input: { year: 2026, month: 7 } }],
+        },
+        {
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "Masih menunggu persetujuan." }],
+        },
+      ]),
+      toolContext: { ...ctxWith(db), effects: { notifyApprovalRequested } },
+      instruction: "Cek lagi.",
+      tools: [mutateTool],
+    });
+
+    expect(second.status).toBe("awaiting_approval");
+    expect(second.notificationGaps).toEqual([]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("never gates awaiting_approval when notifyApprovalRequested fails or throws; records notificationGaps", async () => {
+    const db = fakeDb();
+    const result = await runPayrollCycle({
+      client: fakeModel([
+        {
+          stop_reason: "tool_use",
+          content: [{ type: "tool_use", id: "tu_1", name: "create_draft", input: { year: 2026, month: 7 } }],
+        },
+        {
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "Menunggu persetujuan." }],
+        },
+      ]),
+      toolContext: {
+        ...ctxWith(db),
+        effects: {
+          notifyApprovalRequested: async () => ({ ok: false, error: "Resend 503" }),
+        },
+      },
+      instruction: "Buat draf Juli 2026.",
+      tools: [mutateTool],
+    });
+
+    expect(result.status).toBe("awaiting_approval");
+    expect(result.pendingApprovals).toHaveLength(1);
+    expect(result.notificationGaps).toEqual([
+      { requestId: result.pendingApprovals[0]!.requestId, error: "Resend 503" },
+    ]);
+    expect(result.events).toContainEqual({
+      type: "notification_failed",
+      requestId: result.pendingApprovals[0]!.requestId,
+      error: "Resend 503",
+    });
   });
 });

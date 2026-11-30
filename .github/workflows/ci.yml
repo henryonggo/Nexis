@@ -11,9 +11,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   # Placeholder Supabase env so the web client constructs and `next build`
-  # succeeds without a live backend. Real values are injected at deploy time.
+  # succeeds without a live backend. Real values are injected in the e2e job
+  # and at deploy time.
   NEXT_PUBLIC_SUPABASE_URL: http://localhost:54321
   NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-anon-key-placeholder
 
@@ -42,7 +46,7 @@ jobs:
       - name: Typecheck (web, mobile, packages)
         run: pnpm typecheck
 
-      # PPh 21 / BPJS / proration engine, agent tools and orchestrator: the money path.
+      # PPh 21 / BPJS / proration engine, agent tools, orchestrator & worker parity.
       - name: Unit tests
         run: pnpm test
 
@@ -50,7 +54,7 @@ jobs:
         run: pnpm build
 
   e2e:
-    name: Playwright (guard specs)
+    name: Playwright (guard + authenticated e2e)
     # Pinned: ubuntu-latest (26.04) has no Playwright Chromium build yet.
     runs-on: ubuntu-24.04
     steps:
@@ -65,15 +69,39 @@ jobs:
           node-version: 20
           cache: pnpm
 
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.104.0
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Start local Supabase API stack & seed E2E fixtures
+        run: |
+          supabase start -x edge-runtime,imgproxy,logflare,postgres-meta,realtime,storage-api,studio,supavisor,vector
+          eval "$(supabase status -o env | grep -E '^[A-Z_]+=')"
+          {
+            echo "NEXT_PUBLIC_SUPABASE_URL=$API_URL"
+            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=$ANON_KEY"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY"
+            echo "E2E_EMAIL=e2e-owner@nexis.local"
+            echo "E2E_PASSWORD=NexisE2ePass!2026"
+            echo "E2E_EMPLOYEE_EMAIL=e2e-employee@nexis.local"
+            echo "E2E_EMPLOYEE_PASSWORD=NexisE2ePass!2026"
+          } >> "$GITHUB_ENV"
+          NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
+          NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY" \
+          SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+          E2E_EMAIL="e2e-owner@nexis.local" \
+          E2E_PASSWORD="NexisE2ePass!2026" \
+          E2E_EMPLOYEE_EMAIL="e2e-employee@nexis.local" \
+          E2E_EMPLOYEE_PASSWORD="NexisE2ePass!2026" \
+          node scripts/seed-e2e.mjs
 
       - name: Install Playwright browser
         run: pnpm --filter @nexis/web exec playwright install --with-deps chromium
 
-      # No E2E_STORAGE_STATE in CI, so the authenticated describe blocks skip and
-      # only the unauthenticated redirect guards run (these need no seeded data).
-      - name: Run e2e guard specs
+      - name: Run Playwright e2e (guards + authenticated admin/employee flows)
         run: pnpm --filter @nexis/web test:e2e
 
   database:

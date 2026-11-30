@@ -29,13 +29,13 @@ test.describe("earnings — owner/admin config", () => {
     await page.goto("/earnings");
     await expect(page.getByRole("heading", { name: "Tunjangan & rincian gaji" })).toBeVisible();
     // The "add an allowance" and "create a group" surfaces are present.
-    await expect(page.getByText("Tambah tunjangan")).toBeVisible();
-    await expect(page.getByText("Buat grup")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Tambah tunjangan" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buat grup" })).toBeVisible();
   });
 
   test("an employee page exposes the per-person allowance picker", async ({ page }) => {
     await page.goto("/employees");
-    const firstEmployee = page.getByRole("link").filter({ hasText: /.+/ }).first();
+    const firstEmployee = page.locator('tbody a[href^="/employees/"]').first();
     await firstEmployee.click();
     // The allowances card with group/manual modes is rendered.
     await expect(page.getByRole("heading", { name: "Tunjangan" }).first()).toBeVisible();

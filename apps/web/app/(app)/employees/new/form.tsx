@@ -91,27 +91,41 @@ export function NewEmployeeForm({ nextEmployeeNo }: NewEmployeeFormProps) {
             <Input id="department" name="department" />
           </div>
         </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="email">{tc("email")}</Label>
-          <Input id="email" name="email" type="email" />
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="email">{tc("email")}</Label>
+            <Input id="email" name="email" type="email" />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="joinDate">{t("form.joinDate")}</Label>
+            <Input id="joinDate" name="joinDate" type="date" />
+            <p className="text-xs text-muted">{t("form.joinDateHint")}</p>
+          </div>
         </div>
         <Separator />
         <p className="text-sm font-semibold text-ink">{t("form.payTaxSection")}</p>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="payFrequency">{t("form.payFrequency")}</Label>
-          <select
-            id="payFrequency"
-            name="payFrequency"
-            className={fieldClasses}
-            value={payFrequency}
-            onChange={(e) => setPayFrequency(e.target.value as "monthly" | "daily" | "mixed")}
-          >
-            <option value="monthly">{t("form.payMonthly")}</option>
-            <option value="daily">{t("form.payDaily")}</option>
-            <option value="mixed">{t("form.payMixed")}</option>
-          </select>
-          <p className="text-xs text-muted">{t(`form.payFrequencyHint.${payFrequency}`)}</p>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="payFrequency">{t("form.payFrequency")}</Label>
+            <select
+              id="payFrequency"
+              name="payFrequency"
+              className={fieldClasses}
+              value={payFrequency}
+              onChange={(e) => setPayFrequency(e.target.value as "monthly" | "daily" | "mixed")}
+            >
+              <option value="monthly">{t("form.payMonthly")}</option>
+              <option value="daily">{t("form.payDaily")}</option>
+              <option value="mixed">{t("form.payMixed")}</option>
+            </select>
+            <p className="text-xs text-muted">{t(`form.payFrequencyHint.${payFrequency}`)}</p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="effectiveFrom">{t("form.effectiveFrom")}</Label>
+            <Input id="effectiveFrom" name="effectiveFrom" type="date" />
+            <p className="text-xs text-muted">{t("form.effectiveFromHint")}</p>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
@@ -178,19 +192,22 @@ export function NewEmployeeForm({ nextEmployeeNo }: NewEmployeeFormProps) {
           <p className="text-xs text-muted">{t("form.ktpHint")}</p>
         </div>
 
-        <label className="flex items-center gap-2 text-sm text-ink">
-          <input
-            type="checkbox"
-            name="dailyCalcMode"
-            value="manual"
-            checked={dailyCalcMode}
-            onChange={(e) => setDailyCalcMode(e.target.checked)}
-            defaultChecked
-            className="h-4 w-4 accent-brand"
-          />
-          {t("form.dailyCalcMode")}
-        </label>
-        <p className="text-xs text-muted">{t("form.dailyCalcModeHint")}</p>
+        {showDaily && (
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-sm text-ink">
+              <input
+                type="checkbox"
+                name="dailyCalcMode"
+                value="manual"
+                checked={dailyCalcMode}
+                onChange={(e) => setDailyCalcMode(e.target.checked)}
+                className="h-4 w-4 accent-brand"
+              />
+              {t("form.dailyCalcMode")}
+            </label>
+            <p className="text-xs text-muted">{t("form.dailyCalcModeHint")}</p>
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <Label htmlFor="phone">{t("form.phone")}</Label>
@@ -199,6 +216,14 @@ export function NewEmployeeForm({ nextEmployeeNo }: NewEmployeeFormProps) {
 
         <Separator />
         <p className="pt-1 text-sm font-semibold text-ink">{t("form.bankSection")}</p>
+        <div className="space-y-1.5">
+          <Label htmlFor="paymentMethod">{t("form.paymentMethod")}</Label>
+          <select id="paymentMethod" name="paymentMethod" className={fieldClasses} defaultValue="bank">
+            <option value="bank">{t("form.paymentBank")}</option>
+            <option value="cash">{t("form.paymentCash")}</option>
+          </select>
+          <p className="text-xs text-muted">{t("form.paymentMethodHint")}</p>
+        </div>
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <Label htmlFor="bankName">{t("form.bankName")}</Label>

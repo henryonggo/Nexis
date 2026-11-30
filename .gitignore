@@ -42,6 +42,7 @@ test-results/
 playwright-report/
 .playwright/
 playwright/.auth/
+**/playwright/.auth/
 
 # agent & scratch directories
 .agent/

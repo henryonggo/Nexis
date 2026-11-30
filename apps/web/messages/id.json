@@ -702,6 +702,10 @@
       "type": "Tipe",
       "position": "Posisi",
       "department": "Departemen",
+      "joinDate": "Tanggal bergabung",
+      "joinDateHint": "Dipakai untuk menghitung prorata karyawan baru di bulan pertama.",
+      "effectiveFrom": "Berlaku mulai",
+      "effectiveFromHint": "Kosongkan untuk mengikuti tanggal bergabung atau awal bulan berjalan.",
       "status": "Status",
       "baseSalaryNew": "Gaji pokok (Rp / bulan)",
       "baseSalaryEdit": "Gaji pokok (Rp/bulan)",
@@ -717,7 +721,7 @@
       "payTaxSection": "Penggajian & pajak",
       "ptkpStatus": "Status PTKP",
       "npwp": "NPWP karyawan (opsional)",
-      "npwpHint": "Tanpa NPWP, PPh 21 dikenakan +20% (Stage 4).",
+      "npwpHint": "Tanpa NPWP, PPh 21 dikenakan tarif +20%.",
       "ktp": "Nomor KTP (NIK)",
       "ktpHint": "Nomor Induk Kependudukan, 16 digit.",
       "dailyCalcMode": "Porsi harian dihitung manual",
@@ -754,6 +758,7 @@
     "title": "Penggajian",
     "subtitle": "Jalankan dan tinjau payroll bulanan {name}.",
     "runPayroll": "Jalankan payroll",
+    "runWithAgent": "Jalankan via agen",
     "runFirst": "Jalankan yang pertama",
     "newRun": {
       "title": "Jalankan payroll",
@@ -994,6 +999,17 @@
     "account": "Akun",
     "payroll": {
       "heading": "Penggajian & hari kerja",
+      "region": "Provinsi / wilayah UMP",
+      "regionHint": "Digunakan untuk memeriksa kepatuhan upah minimum provinsi (UMP/UMK).",
+      "jkkRiskClass": "Tingkat risiko BPJS JKK",
+      "jkkHint": "Tarif iuran Jaminan Kecelakaan Kerja yang ditanggung perusahaan sesuai bidang usaha.",
+      "jkkLevels": {
+        "very_low": "Sangat rendah — 0,24% (Kantor / Jasa)",
+        "low": "Rendah — 0,54% (Perdagangan / Ritel)",
+        "medium": "Sedang — 0,89% (Penggilingan / Manufaktur / Logistik)",
+        "high": "Tinggi — 1,27% (Konstruksi / Angkutan Berat)",
+        "very_high": "Sangat tinggi — 1,74% (Pertambangan / Risiko Ekstrem)"
+      },
       "workDays": "Hari kerja default",
       "workDaysHint": "Hari mana saja karyawan diharapkan bekerja. Menentukan jumlah hari kerja untuk gaji harian & campuran; hari kerja tanpa kehadiran dianggap absen yang bisa dipotong.",
       "workweekDays": "Minggu kerja",
@@ -1019,17 +1035,25 @@
       "theme": "Tema Tampilan",
       "themeLabel": "Pilih gaya visual:",
       "themeSoftUi": "Soft-UI Evolution (Bawaan)",
+      "softUiDesc": "Warna hangat, aksen biru kobalt, sudut membulat lembut",
       "themeMono": "Swiss Minimalist (Monokrom)",
+      "monoDesc": "Monokrom kontras tinggi, sudut tegas tanpa bayangan",
       "density": "Kerapatan Data",
       "densityLabel": "Kerapatan tata letak:",
       "densityStandard": "Standar",
+      "standardDesc": "Jarak baris dan ruang tata letak standar",
       "densityCompact": "Padat (Swiss Style)",
+      "compactDesc": "Tabel lebih rapat, optimal untuk kepadatan data tinggi",
       "mode": "Mode Cahaya",
       "modeLight": "Terang",
+      "lightDesc": "Tema terang (bawaan)",
       "modeDark": "Gelap",
+      "darkDesc": "Tema gelap",
       "modeSystem": "Sistem",
+      "systemDesc": "Ikuti pengaturan perangkat",
       "save": "Simpan Tampilan",
-      "saved": "Pengaturan tampilan berhasil disimpan."
+      "saved": "Pengaturan tampilan berhasil disimpan.",
+      "saveError": "Gagal menyimpan pengaturan tampilan."
     },
     "dangerZone": "Zona berbahaya",
     "deactivate": {
@@ -1130,14 +1154,14 @@
         "Hingga 100 karyawan",
         "Semua fitur Starter",
         "Ekspor e-Bupot & SIPP",
-        "API & webhook"
+        "Persetujuan agen & jejak audit"
       ]
     },
     "enterprise": {
-      "description": "Tanpa batas karyawan, SSO, dan dukungan khusus. Hubungi kami.",
+      "description": "Tanpa batas karyawan, multi-perusahaan, dan dukungan khusus. Hubungi kami.",
       "features": [
         "Karyawan tanpa batas",
-        "SSO/SCIM",
+        "Multi-perusahaan",
         "Dukungan khusus",
         "SLA & onboarding"
       ]
@@ -1213,15 +1237,21 @@
     "payload": "Detail usulan",
     "noSummary": "(tanpa ringkasan)",
     "notAdmin": "Hanya pemilik/admin yang dapat memutuskan permintaan.",
+    "focusedRequest": "Menampilkan usulan yang dibuka dari tautan persetujuan.",
+    "focusedDecided": "Usulan dari tautan ini sudah berstatus: {status}.",
+    "latestCycleSummary": "Ringkasan perhitungan agen terakhir",
     "payloadDescription": {
       "createDraftPayrollRun": "Buat draf payroll untuk {period}.",
+      "createDraftDecemberRun": "Buat draf payroll {period} (rekonsiliasi PPh 21 tahunan).",
+      "createDraftThrRun": "Buat draf THR untuk {period}.",
       "runId": "ID run: {runId}"
     },
     "agentHistory": {
       "title": "Riwayat agen",
       "empty": "Belum ada siklus agen yang berjalan.",
       "haltsCount": "{count} perlu dilengkapi",
-      "pendingCount": "{count} usulan"
+      "pendingCount": "{count} usulan",
+      "details": "Lihat rincian siklus"
     },
     "status": {
       "pending": "Menunggu",
@@ -1230,11 +1260,37 @@
       "consumed": "Dieksekusi",
       "expired": "Kedaluwarsa"
     },
+    "steps": {
+      "ariaLabel": "Tahapan siklus payroll",
+      "computeTitle": "Hitung & usulkan",
+      "computeDesc": "Agen menghitung BPJS & PPh 21 lalu membuka usulan.",
+      "approveTitle": "Tinjau & setujui",
+      "approveDesc": "Pemilik memeriksa angka dan menyetujui atau menolak.",
+      "executeTitle": "Eksekusi & bayar",
+      "executeDesc": "Lanjutkan siklus untuk membuat draf & memproses slip."
+    },
     "agent": {
       "title": "Agen Payroll",
-      "description": "Jalankan siklus payroll melalui agen. Agen menghitung dulu, mengusulkan mutasi untuk disetujui di halaman ini, dan berhenti jika ada data yang kurang.",
+      "description": "Pilih jenis proses dan periode di bawah — agen menghitung dulu, mengusulkan mutasi untuk disetujui, dan berhenti jika ada data kurang.",
       "defaultInstruction": "Jalankan siklus payroll {period}: hitung seluruh karyawan, lalu usulkan pembuatan draf payroll.",
+      "actionLabel": "Aksi",
+      "monthLabel": "Bulan",
+      "yearLabel": "Tahun",
+      "presets": {
+        "monthly": "Gaji bulanan",
+        "thr": "THR (Tunjangan Hari Raya)",
+        "readiness": "Cek kesiapan roster",
+        "custom": "Instruksi kustom"
+      },
+      "advancedSummary": "Opsi lanjutan (instruksi & tingkat analisis)",
       "instructionLabel": "Instruksi",
+      "effortLabel": "Tingkat analisis",
+      "efforts": {
+        "low": "Cepat (ringan)",
+        "medium": "Seimbang (bawaan)",
+        "high": "Mendalam (ketat)"
+      },
+      "manualFallback": "Atau buat draf manual →",
       "run": "Jalankan agen",
       "running": "Agen sedang bekerja…",
       "resume": "Lanjutkan siklus",
@@ -1250,7 +1306,10 @@
       "haltsHeading": "Perlu dilengkapi",
       "approvalsHeading": "Usulan menunggu persetujuan",
       "auditGapsHeading": "Tindakan tidak tercatat di jejak audit",
-      "auditGapsDescription": "Agen menjalankan tindakan ini, tetapi pencatatannya ke audit_logs gagal — tindakan tetap terjadi meski tidak tercatat. Periksa manual sebelum melanjutkan."
+      "auditGapsDescription": "Agen menjalankan tindakan ini, tetapi pencatatannya ke audit_logs gagal — tindakan tetap terjadi meski tidak tercatat. Periksa manual sebelum melanjutkan.",
+      "notifyApproversLabel": "Kirim notifikasi email/WhatsApp ke pemilik saat ada usulan persetujuan baru",
+      "notificationGapsHeading": "Notifikasi off-web gagal terkirim",
+      "notificationGapsDescription": "Usulan persetujuan tetap tersimpan di antrean di bawah, tetapi pengiriman email/WhatsApp gagal. Anda tetap dapat menyetujui langsung di halaman ini."
     }
   },
   "superadmin": {

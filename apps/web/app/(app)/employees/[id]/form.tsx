@@ -23,11 +23,14 @@ export function EditEmployeeForm({
   employee,
   baseSalary,
   dailyRate,
+  effectiveFrom,
+  dailyCalcMode,
   workDaysOverride,
   paymentMethod,
   payFrequency,
   ptkpStatus,
   npwp,
+  ktp,
   bankName,
   accountNo,
   accountName,
@@ -37,12 +40,15 @@ export function EditEmployeeForm({
   employee: EmployeeRow;
   baseSalary: number;
   dailyRate: number;
+  effectiveFrom: string;
+  dailyCalcMode: "manual" | "attendance";
   /** Per-employee weekly schedule (ISO weekdays), or null to follow the company default. */
   workDaysOverride: number[] | null;
   paymentMethod: "cash" | "bank";
   payFrequency: "monthly" | "daily" | "mixed";
   ptkpStatus: string;
   npwp: string;
+  ktp: string;
   bankName: string;
   accountNo: string;
   accountName: string;
@@ -53,6 +59,7 @@ export function EditEmployeeForm({
   const [state, action] = useFormState(updateEmployee, initial);
   const [frequency, setFrequency] = useState<"monthly" | "daily" | "mixed">(payFrequency);
   const [customSchedule, setCustomSchedule] = useState(workDaysOverride != null);
+  const [manualDaily, setManualDaily] = useState(dailyCalcMode === "manual");
   const disabled = !canEdit;
   const showMonthly = frequency === "monthly" || frequency === "mixed";
   const showDaily = frequency === "daily" || frequency === "mixed";
@@ -113,14 +120,20 @@ export function EditEmployeeForm({
             </select>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="email">{tc("email")}</Label>
-            <Input id="email" name="email" type="email" defaultValue={employee.email ?? ""} disabled={disabled} />
+            <Label htmlFor="joinDate">{t("form.joinDate")}</Label>
+            <Input id="joinDate" name="joinDate" type="date" defaultValue={employee.join_date ?? ""} disabled={disabled} />
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="phone">{t("form.phone")}</Label>
-          <Input id="phone" name="phone" type="tel" inputMode="tel" defaultValue={employee.phone ?? ""} disabled={disabled} placeholder="08xxxxxxxxxx" />
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="email">{tc("email")}</Label>
+            <Input id="email" name="email" type="email" defaultValue={employee.email ?? ""} disabled={disabled} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="phone">{t("form.phone")}</Label>
+            <Input id="phone" name="phone" type="tel" inputMode="tel" defaultValue={employee.phone ?? ""} disabled={disabled} placeholder="08xxxxxxxxxx" />
+          </div>
         </div>
 
         <div className="space-y-1.5">
@@ -143,21 +156,28 @@ export function EditEmployeeForm({
         <Separator />
         <p className="text-sm font-semibold text-ink">{t("form.payTaxSection")}</p>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="payFrequency">{t("form.payFrequency")}</Label>
-          <select
-            id="payFrequency"
-            name="payFrequency"
-            className={fieldClasses}
-            value={frequency}
-            onChange={(e) => setFrequency(e.target.value as "monthly" | "daily" | "mixed")}
-            disabled={disabled}
-          >
-            <option value="monthly">{t("form.payMonthly")}</option>
-            <option value="daily">{t("form.payDaily")}</option>
-            <option value="mixed">{t("form.payMixed")}</option>
-          </select>
-          <p className="text-xs text-muted">{t(`form.payFrequencyHint.${frequency}`)}</p>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="payFrequency">{t("form.payFrequency")}</Label>
+            <select
+              id="payFrequency"
+              name="payFrequency"
+              className={fieldClasses}
+              value={frequency}
+              onChange={(e) => setFrequency(e.target.value as "monthly" | "daily" | "mixed")}
+              disabled={disabled}
+            >
+              <option value="monthly">{t("form.payMonthly")}</option>
+              <option value="daily">{t("form.payDaily")}</option>
+              <option value="mixed">{t("form.payMixed")}</option>
+            </select>
+            <p className="text-xs text-muted">{t(`form.payFrequencyHint.${frequency}`)}</p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="effectiveFrom">{t("form.effectiveFrom")}</Label>
+            <Input id="effectiveFrom" name="effectiveFrom" type="date" defaultValue={effectiveFrom} disabled={disabled} />
+            <p className="text-xs text-muted">{t("form.effectiveFromHint")}</p>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
@@ -179,28 +199,45 @@ export function EditEmployeeForm({
         </div>
 
         {showDaily && (
-          <div className="space-y-2">
-            <Label>{t("form.workScheduleTitle")}</Label>
-            <label className="flex items-center gap-2 text-sm text-ink">
-              <input
-                type="checkbox"
-                name="customSchedule"
-                checked={customSchedule}
-                onChange={(e) => setCustomSchedule(e.target.checked)}
-                disabled={disabled}
-                className="h-4 w-4 accent-brand"
-              />
-              {t("form.workScheduleCustom")}
-            </label>
-            {customSchedule ? (
-              <WeekdayPicker
-                name="workDays"
-                defaultSelected={workDaysOverride ?? DEFAULT_WORK_DAYS}
-                disabled={disabled}
-              />
-            ) : (
-              <p className="text-xs text-muted">{t("form.workScheduleDefaultHint")}</p>
-            )}
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <Label>{t("form.workScheduleTitle")}</Label>
+              <label className="flex items-center gap-2 text-sm text-ink">
+                <input
+                  type="checkbox"
+                  name="customSchedule"
+                  checked={customSchedule}
+                  onChange={(e) => setCustomSchedule(e.target.checked)}
+                  disabled={disabled}
+                  className="h-4 w-4 accent-brand"
+                />
+                {t("form.workScheduleCustom")}
+              </label>
+              {customSchedule ? (
+                <WeekdayPicker
+                  name="workDays"
+                  defaultSelected={workDaysOverride ?? DEFAULT_WORK_DAYS}
+                  disabled={disabled}
+                />
+              ) : (
+                <p className="text-xs text-muted">{t("form.workScheduleDefaultHint")}</p>
+              )}
+            </div>
+            <div className="space-y-1">
+              <label className="flex items-center gap-2 text-sm text-ink">
+                <input
+                  type="checkbox"
+                  name="dailyCalcMode"
+                  value="manual"
+                  checked={manualDaily}
+                  onChange={(e) => setManualDaily(e.target.checked)}
+                  disabled={disabled}
+                  className="h-4 w-4 accent-brand"
+                />
+                {t("form.dailyCalcMode")}
+              </label>
+              <p className="text-xs text-muted">{t("form.dailyCalcModeHint")}</p>
+            </div>
           </div>
         )}
         <div className="space-y-1.5">
@@ -220,6 +257,12 @@ export function EditEmployeeForm({
           <Label htmlFor="npwp">{t("form.npwp")}</Label>
           <Input id="npwp" name="npwp" defaultValue={npwp} disabled={disabled} />
           <p className="text-xs text-muted">{t("form.npwpHint")}</p>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="ktp">{t("form.ktp")}</Label>
+          <Input id="ktp" name="ktp" inputMode="numeric" maxLength={16} defaultValue={ktp} disabled={disabled} />
+          <p className="text-xs text-muted">{t("form.ktpHint")}</p>
         </div>
 
         <div className="space-y-1.5">
