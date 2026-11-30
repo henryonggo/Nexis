@@ -10,6 +10,12 @@ import type { Database } from "@nexis/types";
 import { periodEnd, periodStart } from "@nexis/payroll";
 import { createWorkerAuthMiddleware } from "./auth";
 import {
+  attendanceQueryUtcBounds,
+  countAttendanceDaysByEmployee,
+  normalizeTimezone,
+} from "./attendance";
+import { buildReportSheet, type ReportPayrollItem } from "./reports";
+import {
   asPayrollConfigSnapshot,
   buildWorkerBulkEarnings,
   computeWorkerEmployeeItem,
@@ -68,18 +74,6 @@ function assertNoDbErrors(entries: readonly (readonly [string, { message: string
   for (const [label, err] of entries) {
     if (err) throw new Error(`Failed loading ${label}: ${err.message}`);
   }
-}
-
-/** Convert timestamp to Asia/Jakarta YYYY-MM-DD date string */
-function getJakartaDate(timestamptzStr: string | Date): string {
-  const d = typeof timestamptzStr === "string" ? new Date(timestamptzStr) : timestamptzStr;
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Jakarta",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  return formatter.format(d);
 }
 
 /** PDF generator streaming to Buffer */
@@ -214,27 +208,35 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
       .from("payroll_runs")
       .update({ status: "processing" })
       .eq("id", runId)
-      .in("status", ["queued", "draft", "processing"])
-      .select("*, companies(name)")
+      .in("status", ["queued", "draft"])
+      .select("*, companies(name, timezone)")
       .single();
 
     if (runError || !run) {
       console.error(`[Worker] Failed to transition run ${runId}:`, runError?.message);
       return res.status(409).json({
-        error: "Run not found or already completed/cancelled. Possible concurrent run processing.",
+        error: "Run not found or already processing/completed/cancelled.",
       });
     }
 
-    const companyName = (run.companies as any)?.name || "Nexis Tenant";
+    const companyMeta = run.companies as { name?: string | null; timezone?: string | null } | null;
+    const companyName = companyMeta?.name || "Nexis Tenant";
+    const companyTimezone = normalizeTimezone(companyMeta?.timezone);
     const year = run.period_year;
     const month = run.period_month;
     const configSnapshot = asPayrollConfigSnapshot(run.config_snapshot);
     const inferredRunType = inferRunType(configSnapshot, run);
 
-    console.log(`[Worker] Processing ${inferredRunType} payroll run for ${companyName} (${month}/${year})`);
+    console.log(
+      `[Worker] Processing ${inferredRunType} payroll run for ${companyName} (${month}/${year}, tz=${companyTimezone})`,
+    );
 
     const startDateStr = periodStart(year, month);
     const endDateStr = periodEnd(year, month);
+    const { fromUtc: attendanceFromUtc, toUtc: attendanceToUtc } = attendanceQueryUtcBounds(
+      startDateStr,
+      endDateStr,
+    );
 
     // Load all dependent tables AND verify zero PostgREST errors so transient
     // DB failures never silently complete a run with Rp 0.
@@ -275,7 +277,7 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
       supabase.from("loan_installments").select("*").eq("company_id", run.company_id).eq("status", "scheduled").eq("due_year", run.period_year).eq("due_month", run.period_month),
       supabase.from("currencies").select("*"),
       supabase.from("exchange_rates").select("*"),
-      supabase.from("attendance_records").select("employee_id, event_at").eq("company_id", run.company_id).gte("event_at", `${startDateStr}T00:00:00Z`).lte("event_at", `${endDateStr}T23:59:59Z`),
+      supabase.from("attendance_records").select("employee_id, event_at").eq("company_id", run.company_id).gte("event_at", attendanceFromUtc).lte("event_at", attendanceToUtc),
       supabase.from("payroll_run_manual_days").select("employee_id, days_worked").eq("payroll_run_id", runId),
       supabase.from("custom_earning_types").select("id, name, calc, amount, rate_bps, base, taxable, active").eq("company_id", run.company_id),
       supabase.from("earning_group_items").select("group_id, custom_type_id").eq("company_id", run.company_id),
@@ -344,15 +346,12 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
       );
     }
 
-    const attendanceByEmployee = new Map<string, Set<string>>();
-    for (const record of attendanceRes.data || []) {
-      if (record.employee_id && record.event_at) {
-        const dateStr = getJakartaDate(record.event_at);
-        const dates = attendanceByEmployee.get(record.employee_id) || new Set<string>();
-        dates.add(dateStr);
-        attendanceByEmployee.set(record.employee_id, dates);
-      }
-    }
+    const attendanceByEmployee = countAttendanceDaysByEmployee(
+      attendanceRes.data || [],
+      startDateStr,
+      endDateStr,
+      companyTimezone,
+    );
 
     const manualDaysByEmployee = new Map<string, number>();
     for (const row of manualDaysRes.data || []) {
@@ -662,7 +661,11 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
     });
   } catch (error: any) {
     console.error(`[Worker] Error processing run ${runId}:`, error);
-    await supabase.from("payroll_runs").update({ status: "failed" }).eq("id", runId);
+    await supabase
+      .from("payroll_runs")
+      .update({ status: "failed" })
+      .eq("id", runId)
+      .eq("status", "processing");
     return res.status(500).json({ error: error.message || "Unknown error occurred during processing." });
   }
 });
@@ -681,14 +684,14 @@ app.post("/process-report", requireWorkerAuth, async (req, res) => {
       .from("report_jobs")
       .update({ status: "processing" })
       .eq("id", jobId)
-      .in("status", ["pending", "processing"])
+      .in("status", ["pending"])
       .select("*")
       .single();
 
     if (jobError || !job) {
       console.error(`[Worker] Failed to transition job ${jobId}:`, jobError?.message);
       return res.status(409).json({
-        error: "Job not found or not in pending/processing state.",
+        error: "Job not found or already processing/completed/failed.",
       });
     }
 
@@ -722,254 +725,15 @@ app.post("/process-report", requireWorkerAuth, async (req, res) => {
     if (!items || items.length === 0) throw new Error(`No payroll items found for run ${payrollRunId}.`);
 
     const companyName = company?.name || "Nexis Tenant";
-    const runPeriod = `${run.period_month}/${run.period_year}`;
 
     const wb = XLSX.utils.book_new();
-    let sheetName = "Report";
-    let wsData: any[][] = [];
-
-    const resolveTax = (emp: any) =>
-      (Array.isArray(emp?.tax_profile) ? emp.tax_profile[0] : emp?.tax_profile) || {};
-
-    if (reportType === "payroll_summary") {
-      sheetName = "Payroll Summary";
-      wsData = [
-        ["PAYROLL SUMMARY REPORT"],
-        [`Company: ${companyName}`],
-        [`Period: ${runPeriod}`],
-        [],
-        [
-          "No",
-          "Employee No",
-          "Employee Name",
-          "Department",
-          "Position",
-          "Base Salary",
-          "Allowances",
-          "Overtime Pay",
-          "Taxable Reimbursement",
-          "Non-Taxable Additions",
-          "Gross Pay",
-          "BPJS Kes Employee",
-          "BPJS JHT Employee",
-          "BPJS JP Employee",
-          "PPh 21",
-          "Loan & Manual Deductions",
-          "Total Deductions",
-          "Net Pay",
-        ],
-      ];
-
-      let idx = 1;
-      let totalBase = 0, totalAllow = 0, totalOt = 0, totalTaxReim = 0, totalNonTaxAdd = 0;
-      let totalGross = 0, totalBpjsKes = 0, totalJht = 0, totalJp = 0, totalPph = 0, totalOtherDed = 0, totalDeduct = 0, totalNet = 0;
-
-      for (const item of items) {
-        const emp = (item.employees as any) || {};
-        const breakdown = (item.breakdown as any) || {};
-        const base = Number(item.base_salary);
-        const allow = Number(item.allowances);
-        const ot = Number(item.overtime_pay);
-        const taxReim = Number(breakdown.variableEarnings || 0);
-        const nonTaxAdd = Number(breakdown.reimbursementNonTaxable || 0) + Number(breakdown.nonTaxableEarnings || 0);
-        const gross = Number(item.gross_pay);
-        const bpjsKes = Number(item.bpjs_kes_employee);
-        const jht = Number(item.jht_employee);
-        const jp = Number(item.jp_employee);
-        const pph = Number(item.pph21);
-        const otherDed = Number(item.loan_deduction || 0) + Number(breakdown.manualDeduction || 0);
-        const deduct = bpjsKes + jht + jp + pph + otherDed;
-        const net = Number(item.net_pay);
-
-        totalBase += base;
-        totalAllow += allow;
-        totalOt += ot;
-        totalTaxReim += taxReim;
-        totalNonTaxAdd += nonTaxAdd;
-        totalGross += gross;
-        totalBpjsKes += bpjsKes;
-        totalJht += jht;
-        totalJp += jp;
-        totalPph += pph;
-        totalOtherDed += otherDed;
-        totalDeduct += deduct;
-        totalNet += net;
-
-        wsData.push([
-          idx++,
-          emp.employee_no || "",
-          emp.full_name || "",
-          emp.department || "",
-          emp.position || "",
-          base,
-          allow,
-          ot,
-          taxReim,
-          nonTaxAdd,
-          gross,
-          bpjsKes,
-          jht,
-          jp,
-          pph,
-          otherDed,
-          deduct,
-          net,
-        ]);
-      }
-
-      wsData.push([
-        "TOTAL",
-        "",
-        "",
-        "",
-        "",
-        totalBase,
-        totalAllow,
-        totalOt,
-        totalTaxReim,
-        totalNonTaxAdd,
-        totalGross,
-        totalBpjsKes,
-        totalJht,
-        totalJp,
-        totalPph,
-        totalOtherDed,
-        totalDeduct,
-        totalNet,
-      ]);
-    } else if (reportType === "bpjs_contribution") {
-      sheetName = "BPJS Contributions";
-      wsData = [
-        ["BPJS CONTRIBUTION REPORT"],
-        [`Company: ${companyName}`],
-        [`Period: ${runPeriod}`],
-        [],
-        [
-          "No",
-          "Employee Name",
-          "Wage (Upah)",
-          "BPJS Kes Employee (1%)",
-          "BPJS Kes Employer (4%)",
-          "BPJS JHT Employee (2%)",
-          "BPJS JHT Employer (3.7%)",
-          "BPJS JP Employee (1%)",
-          "BPJS JP Employer (2%)",
-          "BPJS JKK Employer",
-          "BPJS JKM Employer (0.3%)",
-          "Total Employee Cost",
-          "Total Employer Cost",
-          "Total Contribution",
-        ],
-      ];
-
-      let idx = 1;
-      let totalWage = 0;
-      let totalKesEe = 0, totalKesEr = 0;
-      let totalJhtEe = 0, totalJhtEr = 0;
-      let totalJpEe = 0, totalJpEr = 0;
-      let totalJkkEr = 0, totalJkmEr = 0;
-      let totalCostEe = 0, totalCostEr = 0, totalAll = 0;
-
-      for (const item of items) {
-        const emp = (item.employees as any) || {};
-        const wage = Number(item.base_salary) + Number(item.allowances);
-        const kesEe = Number(item.bpjs_kes_employee);
-        const kesEr = Number(item.bpjs_kes_employer);
-        const jhtEe = Number(item.jht_employee);
-        const jhtEr = Number(item.jht_employer);
-        const jpEe = Number(item.jp_employee);
-        const jpEr = Number(item.jp_employer);
-        const jkkEr = Number(item.jkk_employer);
-        const jkmEr = Number(item.jkm_employer);
-
-        const costEe = kesEe + jhtEe + jpEe;
-        const costEr = kesEr + jhtEr + jpEr + jkkEr + jkmEr;
-        const total = costEe + costEr;
-
-        totalWage += wage;
-        totalKesEe += kesEe;
-        totalKesEr += kesEr;
-        totalJhtEe += jhtEe;
-        totalJhtEr += jhtEr;
-        totalJpEe += jpEe;
-        totalJpEr += jpEr;
-        totalJkkEr += jkkEr;
-        totalJkmEr += jkmEr;
-        totalCostEe += costEe;
-        totalCostEr += costEr;
-        totalAll += total;
-
-        wsData.push([
-          idx++,
-          emp.full_name || "",
-          wage,
-          kesEe,
-          kesEr,
-          jhtEe,
-          jhtEr,
-          jpEe,
-          jpEr,
-          jkkEr,
-          jkmEr,
-          costEe,
-          costEr,
-          total,
-        ]);
-      }
-
-      wsData.push([
-        "TOTAL",
-        "",
-        totalWage,
-        totalKesEe,
-        totalKesEr,
-        totalJhtEe,
-        totalJhtEr,
-        totalJpEe,
-        totalJpEr,
-        totalJkkEr,
-        totalJkmEr,
-        totalCostEe,
-        totalCostEr,
-        totalAll,
-      ]);
-    } else if (reportType === "pph21_ebupot") {
-      sheetName = "e-Bupot PPh 21";
-      wsData = [
-        ["Masa Pajak", "Tahun Pajak", "Pembetulan", "NPWP/NIK", "Nama", "Kode Objek Pajak", "Penghasilan Bruto", "PPh 21 Dipotong"],
-      ];
-
-      for (const item of items) {
-        const emp = (item.employees as any) || {};
-        const tax = resolveTax(emp);
-        const idNumber = tax.npwp || tax.ktp || emp.employee_no || "";
-        wsData.push([
-          String(run.period_month).padStart(2, "0"),
-          run.period_year,
-          0,
-          idNumber,
-          emp.full_name || "",
-          "21-100-01",
-          Number(item.gross_pay),
-          Number(item.pph21),
-        ]);
-      }
-    } else if (reportType === "bpjs_sipp") {
-      sheetName = "SIPP Upload Upah";
-      wsData = [
-        ["NIK", "KPJ", "Nama Karyawan", "Upah"],
-      ];
-
-      for (const item of items) {
-        const emp = (item.employees as any) || {};
-        const empTax = resolveTax(emp);
-        const nik = empTax.ktp || empTax.npwp || "";
-        const wage = Number(item.base_salary) + Number(item.allowances);
-        wsData.push([nik, "", emp.full_name || "", wage]);
-      }
-    } else {
-      throw new Error(`Unsupported report type: ${reportType}`);
-    }
+    const { sheetName, rows: wsData } = buildReportSheet({
+      reportType,
+      companyName,
+      periodMonth: run.period_month,
+      periodYear: run.period_year,
+      items: items as unknown as ReportPayrollItem[],
+    });
 
     const ws = XLSX.utils.aoa_to_sheet(wsData);
     XLSX.utils.book_append_sheet(wb, ws, sheetName);
@@ -1007,7 +771,8 @@ app.post("/process-report", requireWorkerAuth, async (req, res) => {
         error_message: error.message || "Unknown error occurred.",
         completed_at: new Date().toISOString(),
       })
-      .eq("id", jobId);
+      .eq("id", jobId)
+      .eq("status", "processing");
 
     return res.status(500).json({ error: error.message || "Unknown error occurred during report processing." });
   }
