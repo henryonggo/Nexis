@@ -15,6 +15,7 @@ import {
   normalizeTimezone,
 } from "./attendance";
 import { buildReportSheet, type ReportPayrollItem } from "./reports";
+import { collectRunSettlements } from "./settlement";
 import {
   asPayrollConfigSnapshot,
   buildWorkerBulkEarnings,
@@ -273,12 +274,27 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
       supabase.from("ter_rates").select("*"),
       supabase.from("ptkp_rates").select("*"),
       supabase.from("tax_brackets").select("*"),
-      supabase.from("reimbursement_claims").select("*, claim_types(taxable)").eq("company_id", run.company_id).eq("status", "approved").is("payroll_run_id", null),
-      supabase.from("loan_installments").select("*").eq("company_id", run.company_id).eq("status", "scheduled").eq("due_year", run.period_year).eq("due_month", run.period_month),
+      inferredRunType === "thr"
+        ? Promise.resolve({ data: [], error: null })
+        : supabase
+            .from("reimbursement_claims")
+            .select("*, claim_types(taxable)")
+            .eq("company_id", run.company_id)
+            .eq("status", "approved")
+            .is("payroll_run_id", null),
+      inferredRunType === "thr"
+        ? Promise.resolve({ data: [], error: null })
+        : supabase
+            .from("loan_installments")
+            .select("*")
+            .eq("company_id", run.company_id)
+            .eq("status", "scheduled")
+            .eq("due_year", run.period_year)
+            .eq("due_month", run.period_month),
       supabase.from("currencies").select("*"),
       supabase.from("exchange_rates").select("*"),
       supabase.from("attendance_records").select("employee_id, event_at").eq("company_id", run.company_id).gte("event_at", attendanceFromUtc).lte("event_at", attendanceToUtc),
-      supabase.from("payroll_run_manual_days").select("employee_id, days_worked").eq("payroll_run_id", runId),
+      supabase.from("payroll_run_manual_days").select("employee_id, days_worked").eq("company_id", run.company_id).eq("payroll_run_id", runId),
       supabase.from("custom_earning_types").select("id, name, calc, amount, rate_bps, base, taxable, active").eq("company_id", run.company_id),
       supabase.from("earning_group_items").select("group_id, custom_type_id").eq("company_id", run.company_id),
       supabase.from("employee_earning_group").select("employee_id, group_id").eq("company_id", run.company_id),
@@ -429,7 +445,11 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
       }
     }
 
-    const { error: clearErr } = await supabase.from("payroll_items").delete().eq("payroll_run_id", runId);
+    const { error: clearErr } = await supabase
+      .from("payroll_items")
+      .delete()
+      .eq("payroll_run_id", runId)
+      .eq("company_id", run.company_id);
     if (clearErr) throw new Error(`Failed clearing prior payroll_items: ${clearErr.message}`);
 
     const processedResults: {
@@ -439,6 +459,7 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
       bpjsEmployee: number;
       bpjsEmployer: number;
     }[] = [];
+    const processedEmployeeIds: string[] = [];
     const payslipFailures: string[] = [];
 
     for (const emp of employees) {
@@ -505,6 +526,7 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
         throw new Error(`Failed to write payroll_item for ${emp.full_name}: ${itemErr?.message}`);
       }
 
+      processedEmployeeIds.push(emp.id);
       processedResults.push({
         gross: itemResult.gross,
         netPay: itemResult.netPay,
@@ -599,6 +621,43 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
     const totalBpjsEmployee = processedResults.reduce((sum, r) => sum + r.bpjsEmployee, 0);
     const totalBpjsEmployer = processedResults.reduce((sum, r) => sum + r.bpjsEmployer, 0);
 
+    // Settle approved claims and scheduled loan installments BEFORE finalizing
+    // `payroll_runs.status = "completed"` so any settlement error cleanly rolls
+    // the run to `"failed"` instead of leaving a completed run with unsettled
+    // rows. `collectRunSettlements` guarantees THR runs settle nothing.
+    const { claimIds: allProcessedClaimIds, installmentIds: allProcessedInstallmentIds } =
+      collectRunSettlements({
+        runType: inferredRunType,
+        processedEmployeeIds,
+        claimsByEmployee,
+        loansByEmployee,
+      });
+
+    if (allProcessedClaimIds.length > 0) {
+      const { error: claimsUpdateError } = await supabase
+        .from("reimbursement_claims")
+        .update({ status: "paid", payroll_run_id: runId })
+        .eq("company_id", run.company_id)
+        .eq("status", "approved")
+        .is("payroll_run_id", null)
+        .in("id", allProcessedClaimIds);
+      if (claimsUpdateError) {
+        throw new Error(`Failed to update processed reimbursement claims: ${claimsUpdateError.message}`);
+      }
+    }
+
+    if (allProcessedInstallmentIds.length > 0) {
+      const { error: installmentsUpdateError } = await supabase
+        .from("loan_installments")
+        .update({ status: "deducted", payroll_run_id: runId, paid_at: new Date().toISOString() })
+        .eq("company_id", run.company_id)
+        .eq("status", "scheduled")
+        .in("id", allProcessedInstallmentIds);
+      if (installmentsUpdateError) {
+        throw new Error(`Failed to update processed loan installments: ${installmentsUpdateError.message}`);
+      }
+    }
+
     const { error: runUpdateError } = await supabase
       .from("payroll_runs")
       .update({
@@ -610,46 +669,12 @@ app.post("/process", requireWorkerAuth, async (req, res) => {
         total_bpjs_employer: totalBpjsEmployer,
         completed_at: new Date().toISOString(),
       })
-      .eq("id", runId);
+      .eq("id", runId)
+      .eq("company_id", run.company_id)
+      .eq("status", "processing");
 
     if (runUpdateError) {
       throw new Error(`Failed to finalize payroll run totals: ${runUpdateError.message}`);
-    }
-
-    const allProcessedClaimIds: string[] = [];
-    for (const emp of employees) {
-      const empClaims = claimsByEmployee.get(emp.id);
-      if (empClaims && empClaims.claimIds.length > 0) {
-        allProcessedClaimIds.push(...empClaims.claimIds);
-      }
-    }
-
-    if (allProcessedClaimIds.length > 0) {
-      const { error: claimsUpdateError } = await supabase
-        .from("reimbursement_claims")
-        .update({ status: "paid", payroll_run_id: runId })
-        .in("id", allProcessedClaimIds);
-      if (claimsUpdateError) {
-        throw new Error(`Failed to update processed reimbursement claims: ${claimsUpdateError.message}`);
-      }
-    }
-
-    const allProcessedInstallmentIds: string[] = [];
-    for (const emp of employees) {
-      const empLoans = loansByEmployee.get(emp.id);
-      if (empLoans && empLoans.installmentIds.length > 0) {
-        allProcessedInstallmentIds.push(...empLoans.installmentIds);
-      }
-    }
-
-    if (allProcessedInstallmentIds.length > 0) {
-      const { error: installmentsUpdateError } = await supabase
-        .from("loan_installments")
-        .update({ status: "deducted", payroll_run_id: runId, paid_at: new Date().toISOString() })
-        .in("id", allProcessedInstallmentIds);
-      if (installmentsUpdateError) {
-        throw new Error(`Failed to update processed loan installments: ${installmentsUpdateError.message}`);
-      }
     }
 
     console.log(`[Worker] Successfully completed run: ${runId}`);
@@ -756,7 +781,9 @@ app.post("/process-report", requireWorkerAuth, async (req, res) => {
         output_path: outputPath,
         completed_at: new Date().toISOString(),
       })
-      .eq("id", jobId);
+      .eq("id", jobId)
+      .eq("company_id", companyId)
+      .eq("status", "processing");
 
     if (updateError) throw new Error(`Failed to finalize report job status: ${updateError.message}`);
 

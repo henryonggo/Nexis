@@ -140,6 +140,7 @@ serve(async (req) => {
 
       gatewaySubscriptionId = session.subscription || null;
       gatewayCustomerId = session.customer || null;
+      gatewayInvoiceId = session.invoice || session.id || null;
       amount = session.amount_total ? Math.round(session.amount_total / 100) : 0;
       isPaymentSuccess = payload.type === "checkout.session.completed";
     } else if (payload.transaction_status && payload.order_id) {
@@ -220,47 +221,148 @@ serve(async (req) => {
       );
     }
 
-    const subscriptionData = {
-      company_id: companyId,
-      status: "active" as const,
-      plan_id: plan,
-      plan,
-      quantity: 1,
-      gateway_subscription_id: gatewaySubscriptionId || `sub_${crypto.randomUUID().slice(0, 8)}`,
-      gateway_customer_id: gatewayCustomerId || null,
-      current_period_start: new Date().toISOString(),
-      current_period_end: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-      updated_at: new Date().toISOString(),
+    const nowIso = new Date().toISOString();
+    const periodEndIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const normalizedAmount = Math.max(0, Math.round(Number(amount) || 0));
+    const cleanOpt = (v: unknown): string | null => {
+      if (typeof v !== "string") return null;
+      const trimmed = v.trim();
+      return trimmed.length > 0 ? trimmed : null;
     };
+    const cleanNpwp = cleanOpt(npwp);
+    const cleanBpjsKes = cleanOpt(bpjsKes);
+    const cleanBpjsTk = cleanOpt(bpjsTk);
+    const cleanBillingEmail = cleanOpt(billingEmail);
+    const cleanGatewaySubId = cleanOpt(gatewaySubscriptionId);
+    const cleanGatewayCustId = cleanOpt(gatewayCustomerId);
+    const cleanGatewayInvId = cleanOpt(gatewayInvoiceId);
 
-    const { data: sub, error: subErr } = await supabaseClient
-      .from("subscriptions")
-      .insert(subscriptionData)
-      .select("id")
-      .single();
-    if (subErr) throw subErr;
+    // 4. Idempotency check: if this gateway invoice was already settled, acknowledge without duplicating rows
+    if (cleanGatewayInvId) {
+      const { data: existingInv, error: existingInvErr } = await supabaseClient
+        .from("invoices")
+        .select("id, company_id")
+        .eq("gateway_invoice_id", cleanGatewayInvId)
+        .maybeSingle();
+      if (existingInvErr) throw existingInvErr;
+      if (existingInv) {
+        if (existingInv.company_id !== companyId) {
+          return new Response(
+            JSON.stringify({ error: "Invoice already belongs to a different company." }),
+            { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            success: true,
+            idempotent: true,
+            message: "Webhook already processed for this invoice.",
+          }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+    }
+
+    // 5. Reuse/update existing subscription by gateway_subscription_id when present (e.g. Stripe retries/renewals)
+    let subId: string;
+    if (cleanGatewaySubId) {
+      const { data: existingSub, error: existingSubErr } = await supabaseClient
+        .from("subscriptions")
+        .select("id, company_id")
+        .eq("gateway_subscription_id", cleanGatewaySubId)
+        .maybeSingle();
+      if (existingSubErr) throw existingSubErr;
+
+      if (existingSub) {
+        if (existingSub.company_id !== companyId) {
+          return new Response(
+            JSON.stringify({ error: "Subscription already belongs to a different company." }),
+            { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+        const subUpdate: Record<string, unknown> = {
+          status: "active",
+          plan_id: plan,
+          plan,
+          current_period_start: nowIso,
+          current_period_end: periodEndIso,
+          updated_at: nowIso,
+        };
+        if (cleanGatewayCustId) subUpdate.gateway_customer_id = cleanGatewayCustId;
+        const { error: subUpdateErr } = await supabaseClient
+          .from("subscriptions")
+          .update(subUpdate)
+          .eq("id", existingSub.id)
+          .eq("company_id", companyId);
+        if (subUpdateErr) throw subUpdateErr;
+        subId = existingSub.id;
+      } else {
+        const { data: sub, error: subErr } = await supabaseClient
+          .from("subscriptions")
+          .insert({
+            company_id: companyId,
+            status: "active" as const,
+            plan_id: plan,
+            plan,
+            quantity: 1,
+            gateway_subscription_id: cleanGatewaySubId,
+            gateway_customer_id: cleanGatewayCustId,
+            current_period_start: nowIso,
+            current_period_end: periodEndIso,
+            updated_at: nowIso,
+          })
+          .select("id")
+          .single();
+        if (subErr) throw subErr;
+        subId = sub.id;
+      }
+    } else {
+      const { data: sub, error: subErr } = await supabaseClient
+        .from("subscriptions")
+        .insert({
+          company_id: companyId,
+          status: "active" as const,
+          plan_id: plan,
+          plan,
+          quantity: 1,
+          gateway_subscription_id: `sub_${crypto.randomUUID().slice(0, 8)}`,
+          gateway_customer_id: cleanGatewayCustId,
+          current_period_start: nowIso,
+          current_period_end: periodEndIso,
+          updated_at: nowIso,
+        })
+        .select("id")
+        .single();
+      if (subErr) throw subErr;
+      subId = sub.id;
+    }
 
     const { error: invErr } = await supabaseClient.from("invoices").insert({
       company_id: companyId,
-      subscription_id: sub.id,
-      amount,
+      subscription_id: subId,
+      amount: normalizedAmount,
       status: "paid",
-      gateway_invoice_id: gatewayInvoiceId || `inv_${crypto.randomUUID().slice(0, 8)}`,
-      created_at: new Date().toISOString(),
+      gateway_invoice_id: cleanGatewayInvId || `inv_${crypto.randomUUID().slice(0, 8)}`,
+      created_at: nowIso,
     });
     if (invErr) throw invErr;
 
+    // Preserve pre-saved legal/tax fields (from create-billing-checkout) when omitted by the gateway webhook,
+    // and clear pending_plan now that the upgrade is active.
+    const billingPatch: Record<string, unknown> = {
+      plan,
+      pending_plan: null,
+      subscription_id: subId,
+      updated_at: nowIso,
+    };
+    if (cleanNpwp) billingPatch.npwp = cleanNpwp;
+    if (cleanBpjsKes) billingPatch.bpjs_kes_no = cleanBpjsKes;
+    if (cleanBpjsTk) billingPatch.bpjs_tk_no = cleanBpjsTk;
+    if (cleanBillingEmail) billingPatch.billing_email = cleanBillingEmail;
+
     const { error: billErr } = await supabaseClient
       .from("company_billing")
-      .update({
-        plan,
-        subscription_id: sub.id,
-        npwp: npwp || null,
-        bpjs_kes_no: bpjsKes || null,
-        bpjs_tk_no: bpjsTk || null,
-        billing_email: billingEmail || null,
-        updated_at: new Date().toISOString(),
-      })
+      .update(billingPatch)
       .eq("company_id", companyId);
     if (billErr) throw billErr;
 

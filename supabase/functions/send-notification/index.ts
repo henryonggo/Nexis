@@ -52,6 +52,31 @@ async function isPrivilegedBearer(
   return false;
 }
 
+async function safeFetchJson(
+  url: string,
+  init: RequestInit,
+): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
+  try {
+    const res = await fetch(url, init);
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { raw: text.slice(0, 500) };
+      }
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -207,7 +232,7 @@ serve(async (req) => {
           body: notificationBody,
           data: { event: "approval_requested", approvalRequestId, url: deepLink },
         }));
-        const pushResponse = await fetch("https://exp.host/--/api/v2/push/send", {
+        pushResult = await safeFetchJson("https://exp.host/--/api/v2/push/send", {
           method: "POST",
           headers: {
             Accept: "application/json",
@@ -216,7 +241,6 @@ serve(async (req) => {
           },
           body: JSON.stringify(messages),
         });
-        pushResult = await pushResponse.json();
       }
 
       // Email via Resend
@@ -234,26 +258,27 @@ serve(async (req) => {
           const safeSummary = escapeHtml(summaryRaw);
           const safeTool = escapeHtml(approvalReq.tool_name);
           const safeLink = escapeHtml(deepLink);
-          const emailResponse = await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${resendApiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              from: emailFrom,
-              to: recipientEmails,
-              subject: `Persetujuan diperlukan: ${summaryRaw}`,
-              html: `
-                <p>Halo,</p>
-                <p>Agen payroll Nexis untuk <strong>${safeCompany}</strong> mengusulkan aksi baru yang memerlukan persetujuan Anda:</p>
-                <p><strong>${safeSummary}</strong> (<code>${safeTool}</code>)</p>
-                <p><a href="${safeLink}" style="display:inline-block;padding:10px 16px;background:#4F46E5;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">Tinjau &amp; Setujui di Nexis</a></p>
-                <p style="font-size:12px;color:#64748B;">Demi keamanan, keputusan persetujuan hanya dapat dilakukan setelah Anda masuk ke akun Nexis Anda.</p>
-              `,
+          emailResults.push(
+            await safeFetchJson("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${resendApiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: emailFrom,
+                to: recipientEmails,
+                subject: `Persetujuan diperlukan: ${summaryRaw}`,
+                html: `
+                  <p>Halo,</p>
+                  <p>Agen payroll Nexis untuk <strong>${safeCompany}</strong> mengusulkan aksi baru yang memerlukan persetujuan Anda:</p>
+                  <p><strong>${safeSummary}</strong> (<code>${safeTool}</code>)</p>
+                  <p><a href="${safeLink}" style="display:inline-block;padding:10px 16px;background:#4F46E5;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">Tinjau &amp; Setujui di Nexis</a></p>
+                  <p style="font-size:12px;color:#64748B;">Demi keamanan, keputusan persetujuan hanya dapat dilakukan setelah Anda masuk ke akun Nexis Anda.</p>
+                `,
+              }),
             }),
-          });
-          emailResults.push(await emailResponse.json());
+          );
         }
       }
 
@@ -270,35 +295,36 @@ serve(async (req) => {
           if (!prof.whatsapp_opt_in || !prof.phone) continue;
           const formattedPhone = normalizePhone(prof.phone);
           if (!formattedPhone) continue;
-          const waResponse = await fetch(
-            `https://graph.facebook.com/v19.0/${whatsappPhoneId}/messages`,
-            {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${whatsappToken}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                messaging_product: "whatsapp",
-                to: formattedPhone,
-                type: "template",
-                template: {
-                  name: "generic_notification",
-                  language: { code: "id" },
-                  components: [
-                    {
-                      type: "body",
-                      parameters: [
-                        { type: "text", text: notificationTitle },
-                        { type: "text", text: `${summaryRaw}. Tinjau di: ${deepLink}` },
-                      ],
-                    },
-                  ],
+          whatsappResults.push(
+            await safeFetchJson(
+              `https://graph.facebook.com/v19.0/${whatsappPhoneId}/messages`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${whatsappToken}`,
+                  "Content-Type": "application/json",
                 },
-              }),
-            },
+                body: JSON.stringify({
+                  messaging_product: "whatsapp",
+                  to: formattedPhone,
+                  type: "template",
+                  template: {
+                    name: "generic_notification",
+                    language: { code: "id" },
+                    components: [
+                      {
+                        type: "body",
+                        parameters: [
+                          { type: "text", text: notificationTitle },
+                          { type: "text", text: `${summaryRaw}. Tinjau di: ${deepLink}` },
+                        ],
+                      },
+                    ],
+                  },
+                }),
+              },
+            ),
           );
-          whatsappResults.push(await waResponse.json());
         }
       }
 
@@ -418,7 +444,7 @@ serve(async (req) => {
           data: { event: "leave_submitted", leaveRequestId },
         }));
 
-        const pushResponse = await fetch("https://exp.host/--/api/v2/push/send", {
+        pushResult = await safeFetchJson("https://exp.host/--/api/v2/push/send", {
           method: "POST",
           headers: {
             Accept: "application/json",
@@ -427,7 +453,6 @@ serve(async (req) => {
           },
           body: JSON.stringify(messages),
         });
-        pushResult = await pushResponse.json();
       }
 
       const resendApiKey = Deno.env.get("RESEND_API_KEY");
@@ -442,20 +467,21 @@ serve(async (req) => {
         }
 
         if (recipientEmails.length > 0) {
-          const emailResponse = await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${resendApiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              from: emailFrom,
-              to: recipientEmails,
-              subject: resolvedEmailSubject,
-              html: resolvedEmailBody,
+          emailResults.push(
+            await safeFetchJson("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${resendApiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: emailFrom,
+                to: recipientEmails,
+                subject: resolvedEmailSubject,
+                html: resolvedEmailBody,
+              }),
             }),
-          });
-          emailResults.push(await emailResponse.json());
+          );
         }
       }
 
@@ -560,7 +586,7 @@ serve(async (req) => {
         data: { userId },
       }));
 
-      const pushResponse = await fetch("https://exp.host/--/api/v2/push/send", {
+      pushResult = await safeFetchJson("https://exp.host/--/api/v2/push/send", {
         method: "POST",
         headers: {
           Accept: "application/json",
@@ -569,7 +595,6 @@ serve(async (req) => {
         },
         body: JSON.stringify(messages),
       });
-      pushResult = await pushResponse.json();
     }
 
     let emailResult = null;
@@ -587,7 +612,10 @@ serve(async (req) => {
     }
 
     if (resendApiKey && targetEmail && emailSubject && emailBody) {
-      const emailResponse = await fetch("https://api.resend.com/emails", {
+      const safeHtmlBody = isPrivilegedServiceCaller
+        ? String(emailBody)
+        : `<p>${escapeHtml(String(emailBody)).replace(/\n/g, "<br/>")}</p>`;
+      emailResult = await safeFetchJson("https://api.resend.com/emails", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${resendApiKey}`,
@@ -596,11 +624,10 @@ serve(async (req) => {
         body: JSON.stringify({
           from: emailFrom,
           to: targetEmail,
-          subject: emailSubject,
-          html: emailBody,
+          subject: String(emailSubject),
+          html: safeHtmlBody,
         }),
       });
-      emailResult = await emailResponse.json();
     }
 
     let whatsappResult: unknown = { status: "skipped", reason: "not_opted_in_or_missing_phone" };
@@ -654,7 +681,7 @@ serve(async (req) => {
           }
         }
 
-        const whatsappResponse = await fetch(`https://graph.facebook.com/v19.0/${whatsappPhoneId}/messages`, {
+        whatsappResult = await safeFetchJson(`https://graph.facebook.com/v19.0/${whatsappPhoneId}/messages`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${whatsappToken}`,
@@ -671,7 +698,6 @@ serve(async (req) => {
             },
           }),
         });
-        whatsappResult = await whatsappResponse.json();
       }
     }
 
