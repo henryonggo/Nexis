@@ -625,4 +625,20 @@ describe("payroll-worker parity with @nexis/agent-tools (Customer Zero shape)", 
       }),
     ).toThrow(/Invalid exchange rate/);
   });
+
+  it("selects the versioned BPJS JP wage cap across the 2026-03-01 cutover (SE B/1226/022026)", () => {
+    const versionedBpjs = [
+      ...BPJS_ROWS.filter((r) => r.key !== "jp_cap"),
+      { key: "jp_cap", rate_bps: null, amount: 10_547_400, effective_from: "2024-01-01", effective_to: "2026-02-28" },
+      { key: "jp_cap", rate_bps: null, amount: 11_086_300, effective_from: "2026-03-01", effective_to: null },
+    ];
+
+    const febConfig = resolveWorkerPayrollConfig(null, versionedBpjs, TER_ROWS, "2026-02-01");
+    const marConfig = resolveWorkerPayrollConfig(null, versionedBpjs, TER_ROWS, "2026-03-01");
+    const julConfig = resolveWorkerPayrollConfig(null, versionedBpjs, TER_ROWS, "2026-07-01");
+
+    expect(febConfig.jpCap).toBe(10_547_400);
+    expect(marConfig.jpCap).toBe(11_086_300);
+    expect(julConfig.jpCap).toBe(11_086_300);
+  });
 });

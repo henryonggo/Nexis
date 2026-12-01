@@ -29,7 +29,8 @@ insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jp_empl
 insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jp_employer', 200, NULL, '2024-01-01');
 insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jkm_employer', 30, NULL, '2024-01-01');
 insert into bpjs_config (key, rate_bps, amount, effective_from) values ('kes_cap', NULL, 12000000, '2024-01-01');
-insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jp_cap', NULL, 10547400, '2024-01-01');
+insert into bpjs_config (key, rate_bps, amount, effective_from, effective_to) values ('jp_cap', NULL, 10547400, '2024-01-01', '2026-02-28');
+insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jp_cap', NULL, 11086300, '2026-03-01');
 insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jkk_very_low', 24, NULL, '2024-01-01');
 insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jkk_low', 54, NULL, '2024-01-01');
 insert into bpjs_config (key, rate_bps, amount, effective_from) values ('jkk_medium', 89, NULL, '2024-01-01');

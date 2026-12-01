@@ -30,18 +30,18 @@ insert into employees (id, company_id, user_id, full_name) values
   ('e1111111-1111-1111-1111-111111111111', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '11111111-1111-1111-1111-111111111111', 'Owner Employee'),
   ('e2222222-2222-2222-2222-222222222222', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '22222222-2222-2222-2222-222222222222', 'Regular Employee');
 
--- Reference data (seeded for tests if truncate was run, or we insert custom ones for tests)
+-- Reference data (synthetic future effective_from so tests never collide with seed.sql)
 insert into ptkp_rates (id, status, annual_amount, effective_from) values
-  ('ef000000-0000-0000-0000-000000000001', 'TK/0', 54000000, '2024-01-01');
+  ('ef000000-0000-0000-0000-000000000001', 'TK/0', 54000000, '2099-01-01');
 
 insert into tax_brackets (id, lower_bound, upper_bound, rate_bps, effective_from) values
-  ('ef000000-0000-0000-0000-000000000002', 0, 60000000, 500, '2024-01-01');
+  ('ef000000-0000-0000-0000-000000000002', 0, 60000000, 500, '2099-01-01');
 
 insert into ter_rates (id, category, income_lower, income_upper, rate_bps, effective_from) values
   ('ef000000-0000-0000-0000-000000000003', 'A', 0, 5400000, 0, '2099-01-01');
 
 insert into bpjs_config (id, key, rate_bps, effective_from) values
-  ('ef000000-0000-0000-0000-000000000004', 'kes_employee', 100, '2024-01-01');
+  ('ef000000-0000-0000-0000-000000000004', 'kes_employee', 100, '2099-01-01');
 
 -- Payroll run and items (privileged inserts)
 insert into payroll_runs (id, company_id, period_year, period_month, status) values
