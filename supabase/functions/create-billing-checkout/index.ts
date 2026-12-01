@@ -6,6 +6,19 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+const VALID_PAID_PLANS = new Set(["starter", "growth", "pro", "enterprise"]);
+
+function sanitizeReturnUrl(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
 serve(async (req) => {
   // Handle CORS preflight requests
   if (req.method === "OPTIONS") {
@@ -14,25 +27,32 @@ serve(async (req) => {
 
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-    
-    if (!supabaseUrl || !supabaseServiceKey) {
+
+    if (!supabaseUrl || !supabaseServiceKey || !supabaseAnonKey) {
       throw new Error("Missing database connection parameters in environment.");
     }
 
     // 1. Get user authorization header
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: "Missing authorization header" }), {
+    const authHeader = req.headers.get("Authorization") || "";
+    if (!authHeader.startsWith("Bearer ")) {
+      return new Response(JSON.stringify({ error: "Missing or invalid authorization header" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const token = authHeader.replace("Bearer ", "");
-    
-    // Create Supabase Client using the caller's JWT to verify access
-    const userClient = createClient(supabaseUrl, supabaseServiceKey, {
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      return new Response(JSON.stringify({ error: "Missing bearer token" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Create Supabase Client using anon key + caller's JWT (RLS enforced)
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
@@ -65,6 +85,13 @@ serve(async (req) => {
 
     if (!companyId || !plan || !billingEmail || !npwp || !bpjsKes || !bpjsTk) {
       return new Response(JSON.stringify({ error: "Missing required checkout parameters" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (typeof plan !== "string" || !VALID_PAID_PLANS.has(plan)) {
+      return new Response(JSON.stringify({ error: "Invalid paid plan selected" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -116,8 +143,8 @@ serve(async (req) => {
 
     // 4. Create Gateway checkout session (mocked for development)
     const sessionId = `checkout_sess_${crypto.randomUUID().slice(0, 12)}`;
-    // In production, you would call Xendit/Midtrans API here. We provide a mock checkout redirect URL.
-    const checkoutUrl = `https://checkout.xendit.co/v2/mock-session-${sessionId}?return=${encodeURIComponent(returnUrl || "")}`;
+    const safeReturnUrl = sanitizeReturnUrl(returnUrl);
+    const checkoutUrl = `https://checkout.xendit.co/v2/mock-session-${sessionId}?return=${encodeURIComponent(safeReturnUrl)}`;
 
     console.log(`[Billing Checkout] Session created. Redirecting to ${checkoutUrl}`);
 
